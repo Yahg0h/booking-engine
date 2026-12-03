@@ -126,6 +126,7 @@ booking-engine/
 │       └── ci.yml                  # GitHub Actions CI pipeline
 ├── schema.sql                      # Full MySQL schema definition
 ├── compose.yaml                    # Docker Compose (API + MySQL + Redis)
+├── compose.override.yaml           # Local development only: publishes MySQL and Redis ports
 ├── Dockerfile                      # Production Docker image
 ├── requirements.txt
 ├── pytest.ini
@@ -234,14 +235,19 @@ ALLOWED_ORIGINS=http://localhost:3000,http://localhost:8000
 
 # Redis
 REDIS_SECRET_KEY=your_redis_secret
+REDIS_PASSWORD=your_redis_password
 CACHE_DEFAULT_TTL=1800
 REDIS_HOST=localhost
 REDIS_PORT=6379
 REDIS_DB=0
 
+# MySQL root password (to be used only by the db container)
+MYSQL_ROOT_PASSWORD=your_root_password
+
 # Optional
 DEBUG=false
-LOG_FORMAT=TEXT   # TEXT or JSON
+# Log format: Text or JSON
+LOG_FORMAT=TEXT
 LOG_LEVEL=INFO
 ```
 
@@ -273,9 +279,18 @@ cd booking-engine
 
 **2. Configure environment variables**
 
-Edit `.env` with your desired secrets before starting the containers. At minimum, update:
+Copy `.env.example` to `.env` and fill in every value. Use a different password for each service:
+
+```bash
+cp .env.example .env
+```
+
+At minimum, set these values:
 
 ```env
+DB_PASSWORD=your_db_password
+MYSQL_ROOT_PASSWORD=your_root_password
+REDIS_PASSWORD=your_redis_password
 JWT_SECRET=your_very_long_random_secret
 REDIS_SECRET_KEY=your_redis_secret
 ```
@@ -290,6 +305,14 @@ This will start three services:
 - `booking_engine_db` — MySQL 8.0, initialized automatically from `schema.sql`
 - `booking_engine_redis` — Redis cache and lock store
 - `booking_engine_api` — FastAPI application on port `8000`
+
+The Redis service requires a password (`REDIS_PASSWORD`). The `db` and `redis` services are not published to the host by `compose.yaml`; they are reachable only from the other containers on the Compose network.
+
+For local development, `compose.override.yaml` publishes ports `3306` and `6379` to the host, so you can connect with a client or run the test suite from your machine. Compose loads this file automatically. To run without the published ports, use only the base file:
+
+```bash
+docker compose -f compose.yaml up -d --build
+```
 
 The API container waits for both MySQL and Redis to pass health checks before starting.
 
@@ -309,6 +332,13 @@ docker compose down
 
 ```bash
 docker compose down -v
+```
+
+**Changing MySQL credentials:** the MySQL image reads `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_ROOT_PASSWORD` only when the data volume is empty. If you change them after the first start, reset the volume:
+
+```bash
+docker compose down -v
+docker compose up -d --build
 ```
 
 ---
@@ -333,7 +363,9 @@ The pipeline performs the following steps in order:
 | **Type checking with Mypy** | Runs static type analysis on `app/`. Non-blocking. |
 | **Summary** | Prints a completion message regardless of step outcomes |
 
-The test environment variables (database host, JWT secret, Redis credentials) are injected directly into the test runner step — no `.env` file is used in CI.
+The test environment variables (database credentials, JWT secret, and Redis host) are injected directly into the test runner step. No `.env` file is used in CI.
+
+**Redis in CI runs without a password.** `REDIS_PASSWORD` is not set in the workflow, because GitHub Actions service containers do not accept a `command:` that would enable `--requirepass`. The password-protected Redis path is therefore covered only by local test runs.
 
 ⚠️ **Critical Warning for Testing Setup**
 
@@ -725,8 +757,11 @@ Multi-tier caching strategy with smart invalidation to reduce database load whil
 # Cache TTL in seconds (default: 1800)
 CACHE_DEFAULT_TTL=1800
 
-# Redis connection
-REDIS_URL=redis://localhost:6379/0
+# Redis connection (the API reads `REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, and `REDIS_PASSWORD`)
+REDIS_HOST=localhost
+REDIS_PORT=6379
+REDIS_DB=0
+REDIS_PASSWORD=your_redis_password
 ```
 
 **Cached endpoints** use `@cached(ttl=...)` decorator on GET routes:
@@ -1153,12 +1188,41 @@ pip install cryptography
 
 ### Tests failing locally
 
-Ensure a local MySQL instance and Redis are running, and that the test environment variables are set. The test suite uses the same database configured in `.env`. Alternatively, use the Docker Compose setup which mirrors the CI environment:
+Ensure MySQL and Redis are running and reachable from your machine. The test suite connects to `localhost`, so the ports must be published. With `compose.override.yaml` in place, Compose publishes them automatically:
 
 ```bash
 docker compose up db redis -d
 python -m pytest tests/ -v
 ```
+
+If you see `Connection refused` on ports `3306` or `6379`, check that `compose.override.yaml` exists and that the containers are running with `docker compose ps`.
+
+### `NOAUTH` or `WRONGPASS` from Redis
+
+Redis requires `REDIS_PASSWORD`. Check that:
+1. The value in `.env` matches the one used when the `redis` container started.
+2. The `.env` file is in the project root, where you run `docker compose` and `pytest`.
+
+Test the password from inside the container:
+
+```bash
+docker compose exec redis redis-cli ping
+```
+
+It should respond `PONG`, because the container already has the password in its environment.
+
+---
+
+### MySQL login fails after changing passwords
+
+The MySQL data volume keeps the credentials from its first initialization. Changing `DB_PASSWORD` or `MYSQL_ROOT_PASSWORD` in `.env` has no effect until you reset the volume:
+
+```bash
+docker compose down -v
+docker compose up -d --build
+```
+
+This deletes the local database. Do not run it against data you need.
 
 ---
 
