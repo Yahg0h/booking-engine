@@ -8,7 +8,6 @@ Create Date: 2026-12-11 17:46:06.067624
 from collections.abc import Sequence
 from pathlib import Path
 
-# import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
@@ -28,6 +27,6 @@ def upgrade() -> None:
     for statement in statements:
         op.execute(statement)
 
-#def downgrade() -> None:
-#    """Downgrade schema."""
-#    pass
+def downgrade() -> None:
+    """Downgrade schema."""
+    pass
