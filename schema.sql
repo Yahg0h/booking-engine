@@ -1,14 +1,10 @@
 -- ============================================================
 -- BookingEngine - MySQL Schema (simplified / compatibility-first)
--- Recommended: MySQL 8.0+, but avoids CHECK constraints and
+-- Recommended - MySQL 8.0+, but avoids CHECK constraints and
 -- newer-only collation choices where possible.
 -- ============================================================
 
-CREATE DATABASE IF NOT EXISTS booking_engine
-    CHARACTER SET utf8mb4
-    COLLATE utf8mb4_unicode_ci;
-
-USE booking_engine;
+ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- ============================================================
 -- 1. ORGANIZATIONS
@@ -179,7 +175,7 @@ CREATE TABLE professional_procedures (
 -- ============================================================
 -- Exactly one interval per weekday per professional is enforced
 -- by UNIQUE(professional_id, weekday).
--- weekday convention: 1 = Sunday ... 7 = Saturday.
+-- weekday convention - 1 = Sunday ... 7 = Saturday.
 
 CREATE TABLE working_hours (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
