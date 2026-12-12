@@ -13,9 +13,8 @@ services:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
     volumes:
       - mysql_data:/var/lib/mysql                            # Persist data across restarts
-      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql  # Auto-apply schema on first run
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
+      test: ["CMD-SHELL", "mysqladmin ping --protocol=TCP -h localhost -u root -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -39,10 +38,29 @@ services:
       retries: 5
 
   # ----------------------------------------
+  # Database Migrations
+  # ----------------------------------------
+  migrate:
+    build: .
+    image: booking_engine_app:latest
+    container_name: booking_engine_migrate
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - .env
+    environment:
+      # Override hosts to point to Docker service names
+      DB_HOST: db
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # ----------------------------------------
   # FastAPI Application
   # ----------------------------------------
   api:
     build: .
+    image: booking_engine_app:latest
     container_name: booking_engine_api
     restart: unless-stopped
     ports:
@@ -55,6 +73,8 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:

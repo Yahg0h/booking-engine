@@ -2,7 +2,7 @@ name: CI - Automated Tests
 
 on:
   push:
-    branches: [ main, develop, "feature/**" ]
+    branches: [ main, develop, "feature/**", "feat/**" ]
   pull_request:
     branches: [ main, develop ]
 
@@ -96,31 +96,17 @@ jobs:
                 time.sleep(1)
           "
 
-      # 6. Create test database and apply schema
-      - name: Create test database and apply schema
-        run: |
-          python -c "
-          import pymysql
-
-          conn = pymysql.connect(host='127.0.0.1', user='root', password='root')
-          cursor = conn.cursor()
-
-          cursor.execute('CREATE DATABASE IF NOT EXISTS booking_engine')
-          cursor.execute('USE booking_engine')
-
-          with open('schema.sql', 'r', encoding='utf-8') as f:
-              schema_sql = f.read()
-
-          for statement in schema_sql.split(';'):
-              stmt = statement.strip()
-              if stmt:
-                  cursor.execute(stmt)
-
-          conn.commit()
-          cursor.close()
-          conn.close()
-          print('✅ Test database and tables successfully created')
-          "
+      # 6. Apply database migrations
+      - name: Apply database migrations
+        run: alembic upgrade head
+        env:
+          DB_USER: "root"
+          DB_PASSWORD: "root"
+          DB_HOST: "127.0.0.1"
+          DB_PORT: "3306"
+          DB_NAME: "booking_engine_test"
+          JWT_SECRET: "testsecret"
+          REDIS_SECRET_KEY: "testredissecret"
 
       # 7. Run tests
       - name: Run tests
@@ -130,7 +116,7 @@ jobs:
           DB_PASSWORD: "root"
           DB_HOST: "127.0.0.1"
           DB_PORT: "3306"
-          DB_NAME: "booking_engine"
+          DB_NAME: "booking_engine_test"
           JWT_SECRET: "testsecret"
           REDIS_HOST: "127.0.0.1"
           REDIS_PORT: "6379"

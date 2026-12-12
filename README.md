@@ -124,7 +124,9 @@ booking-engine/
 ├── .github/
 │   └── workflows/
 │       └── ci.yml                  # GitHub Actions CI pipeline
-├── schema.sql                      # Full MySQL schema definition
+├── alembic.ini                     # Alembic configuration (migration tool)
+├── migrations/                     # Alembic migration scripts (versions/)
+├── schema.sql                      # Baseline schema, applied by the first migration
 ├── compose.yaml                    # Docker Compose (API + MySQL + Redis)
 ├── compose.override.yaml           # Local development only: publishes MySQL and Redis ports
 ├── Dockerfile                      # Production Docker image
@@ -139,7 +141,7 @@ booking-engine/
 
 ## Database Schema
 
-The database (`booking_engine`) is defined in [`schema.sql`](schema.sql) and contains 11 tables:
+The database (`booking_engine`) is built by Alembic migrations in [`migrations/versions/`](migrations/versions). The first migration applies [`schema.sql`](schema.sql), which defines the baseline; later migrations change it. The database contains 11 tables:
 
 | Table | Description |
 |---|---|
@@ -170,6 +172,26 @@ professionals ──< appointments (1:N)
 customers     ──< appointments (1:N)
 procedures    ──< appointments (1:N)
 ```
+
+### Database Migrations
+
+The schema is managed with [Alembic](https://alembic.sqlalchemy.org/). Migrations live in `migrations/versions/` and run in order.
+
+```bash
+# Apply all pending migrations
+alembic upgrade head
+
+# Show the revision the database is at
+alembic current
+
+# Create a new migration
+alembic revision -m "describe the change"
+```
+
+Rules:
+- Migrations are forward-only. `downgrade()` is intentionally empty; to revert a change, write a new migration.
+- Never edit a migration that has already been applied to a shared database.
+- Migrations run as a separate step (`alembic upgrade head`), never on application startup.
 
 ---
 
@@ -251,11 +273,16 @@ LOG_FORMAT=TEXT
 LOG_LEVEL=INFO
 ```
 
-**5. Apply the database schema**
+**5. Create the database and apply migrations**
+
+Create the empty database first; the migrations create its tables:
 
 ```bash
-mysql -u root -p < schema.sql
+mysql -u root -p -e "CREATE DATABASE booking_engine;"
+alembic upgrade head
 ```
+
+`alembic` reads the `DB_*` values from `.env`, so `DB_NAME` must match the database created above.
 
 **6. Start the server**
 
@@ -301,9 +328,10 @@ REDIS_SECRET_KEY=your_redis_secret
 docker compose up --build
 ```
 
-This will start three services:
-- `booking_engine_db` — MySQL 8.0, initialized automatically from `schema.sql`
+This will start four services, in this order:
+- `booking_engine_db` — MySQL 8.0, empty on first start
 - `booking_engine_redis` — Redis cache and lock store
+- `booking_engine_migrate` — runs `alembic upgrade head` once and exits. The API only starts after it succeeds.
 - `booking_engine_api` — FastAPI application on port `8000`
 
 The Redis service requires a password (`REDIS_PASSWORD`). The `db` and `redis` services are not published to the host by `compose.yaml`; they are reachable only from the other containers on the Compose network.
@@ -314,7 +342,7 @@ For local development, `compose.override.yaml` publishes ports `3306` and `6379`
 docker compose -f compose.yaml up -d --build
 ```
 
-The API container waits for both MySQL and Redis to pass health checks before starting.
+The `migrate` container waits for MySQL to pass its health check. The API container waits for the migration to complete successfully, and for MySQL and Redis to pass their health checks.
 
 **4. Verify the API is running**
 
@@ -345,7 +373,7 @@ docker compose up -d --build
 
 ## Continuous Integration
 
-The CI pipeline is defined in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and runs on every push to `main`, `develop`, or any `feature/**` branch, and on pull requests to `main` or `develop`.
+The CI pipeline is defined in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and runs on every push to `main`, `develop`, or any `feature/**` or `feat/**` branch, and on pull requests to `main` or `develop`.
 
 The pipeline performs the following steps in order:
 
@@ -356,7 +384,7 @@ The pipeline performs the following steps in order:
 | **Install dependencies** | Installs `requirements.txt` plus test tools (`pytest`, `pytest-asyncio`, `pytest-cov`, `ruff`, `mypy`) |
 | **Wait for MySQL** | Polls until the MySQL service container is accepting connections (up to 30 attempts) |
 | **Wait for Redis** | Polls until the Redis service container responds to `PING` |
-| **Apply schema** | Creates the `booking_engine` database and runs `schema.sql` using PyMySQL |
+| **Apply migrations** | Runs `alembic upgrade head` against the `booking_engine_test` database |
 | **Run tests** | Executes the full test suite with coverage reporting (`--cov=app --cov-report=xml`) |
 | **Upload coverage** | Sends the coverage report to Codecov |
 | **Lint with Ruff** | Checks `app/` and `tests/` for style and error rules (`E`, `W`, `F`). Non-blocking. |
@@ -1223,6 +1251,23 @@ docker compose up -d --build
 ```
 
 This deletes the local database. Do not run it against data you need.
+
+---
+
+### `migrate` container fails or the API does not start
+
+The API starts only after the `migrate` container exits successfully. Check its output:
+
+```bash
+docker compose logs migrate
+```
+
+If the MySQL volume was created by an older version of this project, its tables have no migration history. Reset the volume so the migrations build the schema from scratch:
+
+```bash
+docker compose down -v
+docker compose up -d --build
+```
 
 ---
 
