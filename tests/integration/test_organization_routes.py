@@ -160,6 +160,31 @@ async def test_update_organization_as_staff_returns_403(client):
 
 
 @pytest.mark.asyncio
+async def test_patch_organization_settings_as_staff_returns_403(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    staff = await api_create_staff(client, data["owner_headers"], data["org"]["id"])
+    staff_headers = await api_login_headers(client, staff["email"], staff["password"])
+    settings_url = f"/v1/organizations/{data['org']['id']}/settings"
+
+    response = await client.patch(
+        settings_url,
+        json={"waitlist_max_attempts": 1},
+        headers=staff_headers,
+    )
+
+    assert response.status_code == 403
+
+    settings_response = await client.get(
+        settings_url,
+        headers=data["owner_headers"],
+    )
+    assert settings_response.status_code == 200
+    assert settings_response.json()["waitlist_max_attempts"] == 3
+
+
+@pytest.mark.asyncio
 async def test_update_organization_not_found_returns_404(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
