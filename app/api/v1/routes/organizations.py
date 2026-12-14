@@ -291,7 +291,14 @@ async def update_org_settings(request: Request, id: int, settings: OrganizationS
     old_values = await get_organization_settings(id)
 
     # Else, update
-    is_updated = await update_organization_settings(id, settings.operating_weekdays, settings.cancellation_buffer_hours)
+    is_updated = await update_organization_settings(
+        id,
+        settings.operating_weekdays,
+        settings.cancellation_buffer_hours,
+        settings.waitlist_max_attempts,
+        settings.waitlist_offer_minutes,
+        settings.waitlist_cooldown_minutes
+    )
 
     if is_updated:
         # ==== AUDIT LOGS ENTRY ====
@@ -299,6 +306,9 @@ async def update_org_settings(request: Request, id: int, settings: OrganizationS
         new_values = {}
         if settings.operating_weekdays is not None: new_values["operating_weekdays"] = settings.operating_weekdays
         if settings.cancellation_buffer_hours is not None: new_values["cancellation_buffer_hours"] = settings.cancellation_buffer_hours
+        if settings.waitlist_max_attempts is not None: new_values["waitlist_max_attempts"] = settings.waitlist_max_attempts
+        if settings.waitlist_offer_minutes is not None: new_values["waitlist_offer_minutes"] = settings.waitlist_offer_minutes
+        if settings.waitlist_cooldown_minutes is not None: new_values["waitlist_cooldown_minutes"] = settings.waitlist_cooldown_minutes
 
         # Get IP Address
         ip_address = get_ip_from_request(request)

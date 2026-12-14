@@ -104,6 +104,9 @@ class OrganizationSettingsCreate(OrganizationSettingsBase):
 class OrganizationSettingsUpdate(BaseModel):
     operating_weekdays: list[int] | None = Field(default=None)
     cancellation_buffer_hours: int | None = Field(default=None)
+    waitlist_max_attempts: int | None = Field(default=None, ge=1, le=3)
+    waitlist_offer_minutes: int | None = Field(default=None, ge=10, le=15)
+    waitlist_cooldown_minutes: int | None = Field(default=None, ge=1, le=3)
 
     @model_validator(mode="after")
     def validate_operating_weekdays(self) -> "OrganizationSettingsUpdate":
