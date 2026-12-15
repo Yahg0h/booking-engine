@@ -1,7 +1,15 @@
 from datetime import datetime, timedelta
 
-from app.api.v1.services.waitlist_rules import select_next_eligible_entry
+import pytest
 
+from app.api.v1.services.waitlist_rules import (
+    resolve_offer_expiration,
+    select_next_eligible_entry,
+)
+
+# ==========================================
+# Tests for 'select_next_eligible_entry'
+# ==========================================
 
 def test_select_next_eligible_empty_queue():
     now = datetime(2026, 12, 15, 10, 0, 0)
@@ -169,3 +177,276 @@ def test_select_next_eligible_one_second_before_cooldown_ends():
         },
     ]
     assert select_next_eligible_entry(entries, now) is None
+
+# ==========================================
+# Tests for 'resolve_offer_expiration'
+# ==========================================
+
+def test_resolve_expiration_viewed_below_limit_returns_to_queue():
+    original_joined = datetime(2026, 12, 15, 9, 0, 0)
+    viewed_at = datetime(2026, 12, 15, 9, 5, 0)
+    now = datetime(2026, 12, 15, 10, 0, 0)
+    entry = {
+        "id": 1,
+        "status": "OFFERED",
+        "joined_at": original_joined,
+        "expires_at": now - timedelta(seconds=1),
+        "viewed_at": viewed_at,
+        "attempts": 0,
+        "unseen_expirations": 1,
+    }
+
+    result = resolve_offer_expiration(
+        entry,
+        was_viewed=True,
+        max_attempts=3,
+        cooldown_minutes=2,
+        now=now,
+    )
+
+    assert result == {
+        "status": "IN_QUEUE",
+        "attempts": 1,
+        "unseen_expirations": 1,
+        "exit_reason": None,
+        "joined_at": now,
+        "expires_at": None,
+        "next_offer_at": now + timedelta(minutes=2),
+        "viewed_at": None,
+    }
+
+
+def test_resolve_expiration_unviewed_below_limit_increments_only_unseen():
+    original_joined = datetime(2026, 12, 15, 9, 0, 0)
+    now = datetime(2026, 12, 15, 10, 0, 0)
+    entry = {
+        "id": 1,
+        "status": "OFFERED",
+        "joined_at": original_joined,
+        "expires_at": now - timedelta(seconds=1),
+        "viewed_at": None,
+        "attempts": 1,
+        "unseen_expirations": 0,
+    }
+
+    result = resolve_offer_expiration(
+        entry,
+        was_viewed=False,
+        max_attempts=3,
+        cooldown_minutes=5,
+        now=now,
+    )
+
+    assert result == {
+        "status": "IN_QUEUE",
+        "attempts": 1,
+        "unseen_expirations": 1,
+        "exit_reason": None,
+        "joined_at": now,
+        "expires_at": None,
+        "next_offer_at": now + timedelta(minutes=5),
+        "viewed_at": None,
+    }
+
+
+@pytest.mark.parametrize("max_attempts", [1, 3])
+def test_resolve_expiration_viewed_reaches_limit_cancels(max_attempts):
+    original_joined = datetime(2026, 12, 15, 9, 0, 0)
+    viewed_at = datetime(2026, 12, 15, 9, 10, 0)
+    now = datetime(2026, 12, 15, 10, 0, 0)
+    entry = {
+        "id": 1,
+        "status": "OFFERED",
+        "joined_at": original_joined,
+        "expires_at": now - timedelta(seconds=1),
+        "viewed_at": viewed_at,
+        "attempts": max_attempts - 1,
+        "unseen_expirations": 0,
+    }
+
+    result = resolve_offer_expiration(
+        entry,
+        was_viewed=True,
+        max_attempts=max_attempts,
+        cooldown_minutes=2,
+        now=now,
+    )
+
+    assert result == {
+        "status": "CANCELLED",
+        "attempts": max_attempts,
+        "unseen_expirations": 0,
+        "exit_reason": "MAX_ATTEMPTS_REACHED",
+        "joined_at": original_joined,
+        "expires_at": None,
+        "next_offer_at": None,
+        "viewed_at": viewed_at,
+    }
+
+
+@pytest.mark.parametrize("max_attempts", [1, 3])
+def test_resolve_expiration_unviewed_reaches_limit_cancels(max_attempts):
+    original_joined = datetime(2026, 12, 15, 9, 0, 0)
+    now = datetime(2026, 12, 15, 10, 0, 0)
+    entry = {
+        "id": 1,
+        "status": "OFFERED",
+        "joined_at": original_joined,
+        "expires_at": now - timedelta(seconds=1),
+        "viewed_at": None,
+        "attempts": 0,
+        "unseen_expirations": max_attempts - 1,
+    }
+
+    result = resolve_offer_expiration(
+        entry,
+        was_viewed=False,
+        max_attempts=max_attempts,
+        cooldown_minutes=2,
+        now=now,
+    )
+
+    assert result == {
+        "status": "CANCELLED",
+        "attempts": 0,
+        "unseen_expirations": max_attempts,
+        "exit_reason": "MAX_UNVIEWED_REACHED",
+        "joined_at": original_joined,
+        "expires_at": None,
+        "next_offer_at": None,
+        "viewed_at": None,
+    }
+
+
+def test_resolve_expiration_viewed_already_at_limit_ignores_legacy_unseen_overflow():
+    """
+    was_viewed=True with attempts already at limit must exit with MAX_ATTEMPTS_REACHED,
+    even if unseen_expirations is above the limit due to legacy/corrupt data.
+    """
+    original_joined = datetime(2026, 12, 15, 9, 0, 0)
+    viewed_at = datetime(2026, 12, 15, 9, 10, 0)
+    now = datetime(2026, 12, 15, 10, 0, 0)
+    entry = {
+        "id": 1,
+        "status": "OFFERED",
+        "joined_at": original_joined,
+        "expires_at": now - timedelta(seconds=1),
+        "viewed_at": viewed_at,
+        "attempts": 3,
+        "unseen_expirations": 99,
+    }
+
+    result = resolve_offer_expiration(
+        entry,
+        was_viewed=True,
+        max_attempts=3,
+        cooldown_minutes=2,
+        now=now,
+    )
+
+    assert result["status"] == "CANCELLED"
+    assert result["attempts"] == 4
+    assert result["unseen_expirations"] == 99
+    assert result["exit_reason"] == "MAX_ATTEMPTS_REACHED"
+    assert result["expires_at"] is None
+
+
+def test_resolve_expiration_unviewed_does_not_cancel_when_other_counter_is_at_limit():
+    """
+    was_viewed=False with attempts already at limit must NOT cancel based on attempts,
+    because only unseen_expirations changed in this transition.
+    """
+    original_joined = datetime(2026, 12, 15, 9, 0, 0)
+    now = datetime(2026, 12, 15, 10, 0, 0)
+    entry = {
+        "id": 1,
+        "status": "OFFERED",
+        "joined_at": original_joined,
+        "expires_at": now - timedelta(seconds=1),
+        "viewed_at": None,
+        "attempts": 3,
+        "unseen_expirations": 0,
+    }
+
+    result = resolve_offer_expiration(
+        entry,
+        was_viewed=False,
+        max_attempts=3,
+        cooldown_minutes=2,
+        now=now,
+    )
+
+    assert result["status"] == "IN_QUEUE"
+    assert result["attempts"] == 3
+    assert result["unseen_expirations"] == 1
+    assert result["exit_reason"] is None
+    assert result["joined_at"] == now
+    assert result["next_offer_at"] == now + timedelta(minutes=2)
+    assert result["expires_at"] is None
+    assert result["viewed_at"] is None
+
+# ==========================================
+# Rejection focused-tests (reuses resolve_offer_expiration with was_viewed=True)
+# ==========================================
+
+def test_rejection_counts_as_attempt_even_when_viewed_at_is_none():
+    """
+    A rejection counts as an attempt (was_viewed=True) even if
+    viewed_at is None, returning to IN_QUEUE when below max_attempts.
+    """
+    original_joined = datetime(2026, 12, 15, 9, 0, 0)
+    now = datetime(2026, 12, 15, 10, 0, 0)
+    entry = {
+        "id": 1,
+        "status": "OFFERED",
+        "joined_at": original_joined,
+        "expires_at": now + timedelta(minutes=10),
+        "viewed_at": None,
+        "attempts": 0,
+        "unseen_expirations": 0,
+    }
+
+    result = resolve_offer_expiration(
+        entry,
+        was_viewed=True,
+        max_attempts=3,
+        cooldown_minutes=2,
+        now=now,
+    )
+
+    assert result["status"] == "IN_QUEUE"
+    assert result["attempts"] == 1
+    assert result["unseen_expirations"] == 0
+    assert result["joined_at"] == now
+    assert result["next_offer_at"] == now + timedelta(minutes=2)
+
+
+def test_rejection_at_limit_cancels_with_max_attempts_reached():
+    """
+    When a rejection pushes attempts to max_attempts,
+    the entry exits as CANCELLED with exit_reason='MAX_ATTEMPTS_REACHED'.
+    """
+    original_joined = datetime(2026, 12, 15, 9, 0, 0)
+    now = datetime(2026, 12, 15, 10, 0, 0)
+    entry = {
+        "id": 1,
+        "status": "OFFERED",
+        "joined_at": original_joined,
+        "expires_at": now + timedelta(minutes=10),
+        "viewed_at": None,
+        "attempts": 2,
+        "unseen_expirations": 0,
+    }
+
+    result = resolve_offer_expiration(
+        entry,
+        was_viewed=True,
+        max_attempts=3,
+        cooldown_minutes=2,
+        now=now,
+    )
+
+    assert result["status"] == "CANCELLED"
+    assert result["attempts"] == 3
+    assert result["unseen_expirations"] == 0
+    assert result["exit_reason"] == "MAX_ATTEMPTS_REACHED"
