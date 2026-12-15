@@ -3,7 +3,9 @@ from datetime import datetime, timedelta
 import pytest
 
 from app.api.v1.services.waitlist_rules import (
+    SlotState,
     resolve_offer_expiration,
+    resolve_slot_status,
     select_next_eligible_entry,
 )
 
@@ -450,3 +452,125 @@ def test_rejection_at_limit_cancels_with_max_attempts_reached():
     assert result["attempts"] == 3
     assert result["unseen_expirations"] == 0
     assert result["exit_reason"] == "MAX_ATTEMPTS_REACHED"
+
+# ==========================================
+# Tests for 'resolve_slot_status'
+# ==========================================
+
+_BASE_NOW = datetime(2026, 12, 15, 10, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("entries", "has_appointment", "schedule_cancelled", "expected"),
+    [
+        # --- Isolated cases ---
+        pytest.param([], False, False, SlotState.FREE, id="empty_queue"),
+        pytest.param(
+            [
+                {"id": 1, "status": "CLOSED"},
+                {"id": 2, "status": "CANCELLED"},
+                {"id": 3, "status": "CONFIRMED"},
+            ],
+            False,
+            False,
+            SlotState.FREE,
+            id="only_inactive_entries",
+        ),
+        pytest.param(
+            [{"id": 1, "status": "IN_QUEUE", "next_offer_at": _BASE_NOW + timedelta(minutes=2)}],
+            False,
+            False,
+            SlotState.BLOCKED,
+            id="in_queue_cooldown",
+        ),
+        pytest.param(
+            [{"id": 1, "status": "IN_QUEUE", "next_offer_at": None}],
+            False,
+            False,
+            SlotState.BLOCKED,
+            id="in_queue_eligible",
+        ),
+        pytest.param(
+            [{"id": 1, "status": "OFFERED", "expires_at": _BASE_NOW + timedelta(minutes=10)}],
+            False,
+            False,
+            SlotState.OFFERED,
+            id="offered_active",
+        ),
+        pytest.param(
+            [{"id": 1, "status": "OFFERED", "expires_at": _BASE_NOW - timedelta(minutes=5)}],
+            False,
+            False,
+            SlotState.OFFERED,
+            id="offered_expired_unprocessed",
+        ),
+        pytest.param([], True, False, SlotState.CONFIRMED, id="appointment_only"),
+        pytest.param([], False, True, SlotState.CANCELLED, id="schedule_cancelled_only"),
+        # Overlap pairs (Precedence: CANCELLED > CONFIRMED > OFFERED > BLOCKED > FREE)
+        pytest.param(
+            [
+                {"id": 1, "status": "IN_QUEUE", "next_offer_at": None},
+                {"id": 2, "status": "OFFERED"},
+            ],
+            False,
+            False,
+            SlotState.OFFERED,
+            id="overlap_offered_beats_in_queue",
+        ),
+        pytest.param(
+            [{"id": 1, "status": "IN_QUEUE", "next_offer_at": None}],
+            True,
+            False,
+            SlotState.CONFIRMED,
+            id="overlap_appointment_beats_in_queue",
+        ),
+        pytest.param(
+            [{"id": 1, "status": "OFFERED"}],
+            True,
+            False,
+            SlotState.CONFIRMED,
+            id="overlap_appointment_beats_offered",
+        ),
+        pytest.param(
+            [{"id": 1, "status": "IN_QUEUE", "next_offer_at": None}],
+            False,
+            True,
+            SlotState.CANCELLED,
+            id="overlap_cancelled_beats_in_queue",
+        ),
+        pytest.param(
+            [{"id": 1, "status": "OFFERED"}],
+            False,
+            True,
+            SlotState.CANCELLED,
+            id="overlap_cancelled_beats_offered",
+        ),
+        pytest.param(
+            [],
+            True,
+            True,
+            SlotState.CANCELLED,
+            id="overlap_cancelled_beats_appointment",
+        ),
+        pytest.param(
+            [
+                {"id": 1, "status": "CLOSED"},
+                {"id": 2, "status": "CANCELLED"},
+                {"id": 3, "status": "IN_QUEUE", "next_offer_at": None},
+            ],
+            False,
+            False,
+            SlotState.BLOCKED,
+            id="inactive_entries_with_in_queue",
+        ),
+    ],
+)
+def test_resolve_slot_status_combinations(
+    entries, has_appointment, schedule_cancelled, expected
+):
+    result = resolve_slot_status(
+        entries,
+        has_appointment=has_appointment,
+        schedule_cancelled=schedule_cancelled,
+    )
+    assert result == expected

@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Any
 
 
@@ -86,3 +87,41 @@ def resolve_offer_expiration(
         "next_offer_at": now + timedelta(minutes=cooldown_minutes),
         "viewed_at": None,
     }
+
+class SlotState(StrEnum):
+    FREE = "FREE"
+    BLOCKED = "BLOCKED"
+    OFFERED = "OFFERED"
+    CONFIRMED = "CONFIRMED"
+    CANCELLED = "CANCELLED"
+
+
+def resolve_slot_status(
+    entries: Sequence[dict[str, Any]],
+    *,
+    has_appointment: bool = False,
+    schedule_cancelled: bool = False,
+) -> SlotState:
+    """
+    Pure rule to determine the status of a single slot.
+
+    Precedence order:
+    1. CANCELLED: schedule_cancelled is True
+    2. CONFIRMED: has_appointment is True
+    3. OFFERED: at least one entry has status == 'OFFERED' (even if expired)
+    4. BLOCKED: at least one entry has status == 'IN_QUEUE' (eligible or in cooldown)
+    5. FREE: no active queue entries
+    """
+    if schedule_cancelled:
+        return SlotState.CANCELLED
+
+    if has_appointment:
+        return SlotState.CONFIRMED
+
+    if any(entry.get("status") == "OFFERED" for entry in entries):
+        return SlotState.OFFERED
+
+    if any(entry.get("status") == "IN_QUEUE" for entry in entries):
+        return SlotState.BLOCKED
+
+    return SlotState.FREE
