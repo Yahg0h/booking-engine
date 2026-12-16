@@ -1514,3 +1514,319 @@ async def test_open_waitlist_offer_expired_returns_409_and_does_not_set_viewed_a
             {"id": entry_id},
         )
         assert viewed_q.scalar() is None
+
+@pytest.mark.asyncio
+async def test_decline_waitlist_offer_below_limit_returns_to_queue_with_cooldown(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    staff = await api_create_staff(client, data["owner_headers"], data["org"]["id"])
+    staff_headers = await api_login_headers(client, staff["email"], staff["password"])
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_naive = datetime(2026, 12, 28, 10, 0, 0)
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    create_resp = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": "2026-12-28T10:00:00Z",
+        },
+        headers=staff_headers,
+    )
+    entry_id = create_resp.json()["id"]
+
+    # Put entry into OFFERED state with attempts=0 (max_attempts default is 3)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00', attempts = 0
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_id},
+        )
+
+    decline_resp = await client.post(
+        f"/v1/waitlist/{entry_id}/decline",
+        headers=staff_headers,
+    )
+    assert decline_resp.status_code == 200
+    body = decline_resp.json()
+    assert body["status"] == "IN_QUEUE"
+    assert body["attempts"] == 1
+    assert body["unseen_expirations"] == 0
+    assert body["next_offer_at"] is not None
+    assert body["expires_at"] is None
+    assert body["viewed_at"] is None
+
+@pytest.mark.asyncio
+async def test_decline_waitlist_offer_at_limit_cancels_and_offers_next_eligible(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded_1 = await _seed_waitlist_fixtures(data["org"]["id"])
+    seeded_2 = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_naive = datetime(2026, 12, 28, 11, 0, 0)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    resp_1 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_1["professional_id"],
+            "customer_id": seeded_1["customer_id"],
+            "start_at": "2026-12-28T11:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    resp_2 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_1["professional_id"],
+            "customer_id": seeded_2["customer_id"],
+            "start_at": "2026-12-28T11:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    entry_1_id = resp_1.json()["id"]
+    entry_2_id = resp_2.json()["id"]
+
+    # Free the appointment so the slot is available for the waitlist offer chain,
+    # and set entry_1 at attempts = 2 (limit is 3)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appt_id},
+        )
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00', attempts = 2
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_1_id},
+        )
+
+    decline_resp = await client.post(
+        f"/v1/waitlist/{entry_1_id}/decline",
+        headers=data["owner_headers"],
+    )
+    assert decline_resp.status_code == 200
+    body = decline_resp.json()
+    assert body["status"] == "CANCELLED"
+    assert body["attempts"] == 3
+    assert body["exit_reason"] == "MAX_ATTEMPTS_REACHED"
+
+    # Next eligible entry in queue must immediately receive the offer
+    async with db_module.engine.connect() as conn:
+        next_q = await conn.execute(
+            text("SELECT status, expires_at FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_2_id},
+        )
+        next_row = next_q.mappings().one()
+
+        audit_q = await conn.execute(
+            text(
+                """
+                SELECT action FROM audit_logs
+                WHERE entity_type = 'WAITLIST_ENTRY' AND entity_id = :id
+                """
+            ),
+            {"id": entry_1_id},
+        )
+        actions = [r["action"] for r in audit_q.mappings().all()]
+
+    assert next_row["status"] == "OFFERED"
+    assert next_row["expires_at"] is not None
+    assert "DECLINE" in actions
+
+@pytest.mark.asyncio
+async def test_decline_waitlist_offer_below_limit_also_offers_next_eligible_while_first_in_cooldown(client):
+    """
+    When entry_1 declines below max_attempts, entry_1 returns to IN_QUEUE with cooldown,
+    so entry_2 (eligible now) immediately receives the offer.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded_1 = await _seed_waitlist_fixtures(data["org"]["id"])
+    seeded_2 = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_naive = datetime(2026, 12, 28, 12, 0, 0)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    resp_1 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_1["professional_id"],
+            "customer_id": seeded_1["customer_id"],
+            "start_at": "2026-12-28T12:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    resp_2 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_1["professional_id"],
+            "customer_id": seeded_2["customer_id"],
+            "start_at": "2026-12-28T12:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    entry_1_id = resp_1.json()["id"]
+    entry_2_id = resp_2.json()["id"]
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appt_id},
+        )
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00', attempts = 0
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_1_id},
+        )
+
+    decline_resp = await client.post(
+        f"/v1/waitlist/{entry_1_id}/decline",
+        headers=data["owner_headers"],
+    )
+    assert decline_resp.status_code == 200
+    assert decline_resp.json()["status"] == "IN_QUEUE"
+
+    async with db_module.engine.connect() as conn:
+        next_status_q = await conn.execute(
+            text("SELECT status FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_2_id},
+        )
+        assert next_status_q.scalar() == "OFFERED"
+
+@pytest.mark.asyncio
+async def test_decline_waitlist_offer_not_offered_or_expired_returns_409(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=datetime(2026, 12, 28, 13, 0, 0),
+    )
+
+    create_resp = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": "2026-12-28T13:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    entry_id = create_resp.json()["id"]
+
+    # IN_QUEUE -> 409
+    in_queue_resp = await client.post(
+        f"/v1/waitlist/{entry_id}/decline",
+        headers=data["owner_headers"],
+    )
+    assert in_queue_resp.status_code == 409
+
+    # Expired OFFERED -> 409
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2020-01-01 00:00:00'
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_id},
+        )
+
+    expired_resp = await client.post(
+        f"/v1/waitlist/{entry_id}/decline",
+        headers=data["owner_headers"],
+    )
+    assert expired_resp.status_code == 409
+
+@pytest.mark.asyncio
+async def test_decline_waitlist_offer_wrong_org_returns_404_and_root_returns_403(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    org_a = await setup_org_with_owner(client, root_headers)
+    org_b = await setup_org_with_owner(client, root_headers)
+
+    seeded_b = await _seed_waitlist_fixtures(org_b["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=org_b["org"]["id"],
+        professional_id=seeded_b["professional_id"],
+        procedure_id=seeded_b["procedure_id"],
+        start_at_naive=datetime(2026, 12, 28, 14, 0, 0),
+    )
+
+    create_b = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_b["professional_id"],
+            "customer_id": seeded_b["customer_id"],
+            "start_at": "2026-12-28T14:00:00Z",
+        },
+        headers=org_b["owner_headers"],
+    )
+    entry_b_id = create_b.json()["id"]
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00'
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_b_id},
+        )
+
+    # Wrong org -> 404
+    wrong_org_resp = await client.post(
+        f"/v1/waitlist/{entry_b_id}/decline",
+        headers=org_a["owner_headers"],
+    )
+    assert wrong_org_resp.status_code == 404
+
+    # ROOT -> 403
+    root_resp = await client.post(
+        f"/v1/waitlist/{entry_b_id}/decline",
+        headers=root_headers,
+    )
+    assert root_resp.status_code == 403

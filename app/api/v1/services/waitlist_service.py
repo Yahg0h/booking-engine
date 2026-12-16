@@ -9,6 +9,7 @@ from app.api.v1.services.waitlist_rules import (
     build_new_waitlist_entry,
     build_waitlist_entry_removal,
     build_waitlist_offer,
+    resolve_offer_expiration,
     resolve_slot_status,
     select_next_eligible_entry,
 )
@@ -199,7 +200,7 @@ async def remove_waitlist_entry(
     org_id: int,
 ) -> dict | None:
     """
-    Manually removes an IN_QUEUE waitlist entry for an organization (Items 4.2 & 4.3).
+    Manually removes an IN_QUEUE waitlist entry for an organization.
 
     Uses a conditional UPDATE on status = 'IN_QUEUE' for concurrency safety:
     - Returns None if the entry does not exist or belongs to another organization (route -> 404).
@@ -333,7 +334,7 @@ async def mark_waitlist_offer_opened(
     now: datetime | None = None,
 ) -> dict | None:
     """
-    Records `viewed_at` on the first open of an OFFERED waitlist entry (Item 5.2).
+    Records `viewed_at` on the first open of an OFFERED waitlist entry.
 
     - Returns None if the entry does not exist or belongs to another organization (route -> 404).
     - Raises WaitlistRuleError('ENTRY_NOT_OFFERED') if status != 'OFFERED' (route -> 409).
@@ -394,3 +395,137 @@ async def mark_waitlist_offer_opened(
             )
 
         return dict(current)
+
+async def decline_waitlist_offer(
+    *,
+    entry_id: int,
+    org_id: int,
+    now: datetime | None = None,
+) -> tuple[dict, dict | None] | None:
+    """
+    Declines an active OFFERED waitlist entry on behalf of the customer.
+
+    Within a single atomic transaction:
+    1. Locks the professional row first to maintain deadlock-free lock ordering.
+    2. Validates status == 'OFFERED' and expires_at > now (raises 409 errors otherwise).
+    3. Applies `resolve_offer_expiration(..., was_viewed=True)` to increment `attempts`
+       and either return the entry to IN_QUEUE (with cooldown) or cancel it (MAX_ATTEMPTS_REACHED).
+    4. Immediately offers the freed slot to the next eligible IN_QUEUE entry if any.
+
+    Returns (declined_entry, next_offered_entry_or_none), or None if not found / wrong org.
+    """
+    current_time = now or datetime.now(UTC).replace(tzinfo=None)
+
+    async with engine.begin() as conn:
+        # Initial lookup to get professional_id before locking parent row
+        lookup_res = await conn.execute(
+            text(
+                """
+                SELECT professional_id FROM waitlist_entries
+                WHERE id = :id AND org_id = :org_id
+                """
+            ),
+            {"id": entry_id, "org_id": org_id},
+        )
+        lookup_row = lookup_res.mappings().one_or_none()
+        if lookup_row is None:
+            return None
+
+        professional_id = int(lookup_row["professional_id"])
+        await lock_professional(conn, professional_id)
+
+        # Re-read entry with FOR UPDATE after acquiring professional lock
+        entry_res = await conn.execute(
+            text(
+                """
+                SELECT * FROM waitlist_entries
+                WHERE id = :id AND org_id = :org_id
+                FOR UPDATE
+                """
+            ),
+            {"id": entry_id, "org_id": org_id},
+        )
+        entry_row = entry_res.mappings().one_or_none()
+        if entry_row is None:
+            return None
+
+        entry = dict(entry_row)
+
+        if entry["status"] != "OFFERED":
+            raise WaitlistRuleError(
+                "ENTRY_NOT_OFFERED",
+                "Only entries with an active offer (OFFERED) can be declined.",
+            )
+
+        if entry["expires_at"] is not None and entry["expires_at"] <= current_time:
+            raise WaitlistRuleError(
+                "OFFER_EXPIRED",
+                "This offer has already expired and can no longer be accepted.",
+            )
+
+        settings_res = await conn.execute(
+            text(
+                """
+                SELECT waitlist_max_attempts, waitlist_offer_minutes, waitlist_cooldown_minutes
+                FROM organization_settings
+                WHERE organization_id = :org_id
+                """
+            ),
+            {"org_id": org_id},
+        )
+        org_settings = settings_res.mappings().one()
+
+        resolution = resolve_offer_expiration(
+            entry,
+            was_viewed=True,
+            max_attempts=int(org_settings["waitlist_max_attempts"]),
+            cooldown_minutes=int(org_settings["waitlist_cooldown_minutes"]),
+            now=current_time,
+        )
+
+        update_res = await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = :status,
+                    attempts = :attempts,
+                    unseen_expirations = :unseen_expirations,
+                    exit_reason = :exit_reason,
+                    joined_at = :joined_at,
+                    expires_at = :expires_at,
+                    next_offer_at = :next_offer_at,
+                    viewed_at = :viewed_at
+                WHERE id = :id
+                  AND org_id = :org_id
+                  AND status = 'OFFERED'
+                """
+            ),
+            {
+                "id": entry_id,
+                "org_id": org_id,
+                **resolution,
+            },
+        )
+        if update_res.rowcount == 0:
+            raise WaitlistRuleError(
+                "ENTRY_NOT_OFFERED",
+                "The offer is no longer active due to a concurrent update.",
+            )
+
+        declined_res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+            {"id": entry_id, "org_id": org_id},
+        )
+        declined_entry = dict(declined_res.mappings().one())
+
+        # Immediately offer the freed slot to the next eligible customer in queue
+        next_offered = await offer_next_eligible_for_slot(
+            org_id=org_id,
+            professional_id=professional_id,
+            start_at=declined_entry["start_at"],
+            offer_minutes=int(org_settings["waitlist_offer_minutes"]),
+            now=current_time,
+            conn=conn,
+        )
+
+        return declined_entry, next_offered

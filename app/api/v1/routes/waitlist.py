@@ -2,7 +2,7 @@
 Routes for managing waitlist entries.
 """
 import logging
-from datetime import UTC, datetime
+from datetime import UTC
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -16,6 +16,7 @@ from app.api.v1.services.user_service import search_user_by_id
 from app.api.v1.services.waitlist_rules import WaitlistRuleError
 from app.api.v1.services.waitlist_service import (
     create_waitlist_entry,
+    decline_waitlist_offer,
     mark_waitlist_offer_opened,
     remove_waitlist_entry,
 )
@@ -150,7 +151,7 @@ async def remove_waitlist_entry_route(
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
     """
-    Manually removes an IN_QUEUE waitlist entry (Items 4.2 & 4.3).
+    Manually removes an IN_QUEUE waitlist entry.
     """
     user_id, org_id = operator
 
@@ -231,3 +232,82 @@ async def open_waitlist_offer_route(
     )
 
     return opened_entry
+
+@router.post("/waitlist/{id}/decline", status_code=200)
+@limiter.limit("30/minute")
+async def decline_waitlist_offer_route(
+    request: Request,
+    id: int,
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """
+    Declines an active OFFERED waitlist entry on behalf of the customer.
+    Increments attempts, transitions the entry according to max_attempts, and
+    immediately offers the slot to the next eligible customer if available.
+    """
+    user_id, org_id = operator
+
+    try:
+        result = await decline_waitlist_offer(entry_id=id, org_id=org_id)
+    except WaitlistRuleError as exc:
+        status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
+        if status_code is None:
+            raise RuntimeError(f"Unmapped WaitlistRuleError code: {exc.code}") from exc
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Waitlist entry not found.",
+        )
+
+    declined_entry, next_offered = result
+    ip_address = get_ip_from_request(request)
+
+    # Audit log for the declined entry
+    await log_action(
+        organization_id=org_id,
+        actor_user_id=user_id,
+        action="DECLINE",
+        entity_type="WAITLIST_ENTRY",
+        entity_id=id,
+        old_values={"status": "OFFERED"},
+        new_values={
+            "status": declined_entry["status"],
+            "attempts": declined_entry["attempts"],
+            "exit_reason": declined_entry["exit_reason"],
+        },
+        metadata={"source": "api", "version": API_VERSION},
+        ip_address=ip_address,
+    )
+
+    # Audit log if a subsequent eligible entry immediately received the offer
+    if next_offered is not None:
+        await log_action(
+            organization_id=org_id,
+            actor_user_id=user_id,
+            action="OFFER",
+            entity_type="WAITLIST_ENTRY",
+            entity_id=next_offered["id"],
+            old_values={"status": "IN_QUEUE"},
+            new_values={
+                "status": next_offered["status"],
+                "expires_at": next_offered["expires_at"].isoformat(),
+            },
+            metadata={
+                "source": "api",
+                "trigger": "offer_declined",
+                "declined_entry_id": id,
+                "version": API_VERSION,
+            },
+            ip_address=ip_address,
+        )
+
+    logger.info(
+        f"Waitlist offer declined: id={id}, "
+        f"org_id={org_id}, "
+        f"new_status={declined_entry['status']}, "
+        f"next_offered_id={next_offered['id'] if next_offered else None}"
+    )
+
+    return declined_entry
