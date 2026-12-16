@@ -14,7 +14,10 @@ from app.api.v1.services.customer_service import search_customer_by_id
 from app.api.v1.services.professional_service import search_professional_by_id
 from app.api.v1.services.user_service import search_user_by_id
 from app.api.v1.services.waitlist_rules import WaitlistRuleError
-from app.api.v1.services.waitlist_service import create_waitlist_entry
+from app.api.v1.services.waitlist_service import (
+    create_waitlist_entry,
+    remove_waitlist_entry,
+)
 from app.config import API_VERSION
 
 logger = logging.getLogger(__name__)
@@ -25,23 +28,23 @@ WAITLIST_ERROR_STATUS_MAP: dict[str, int] = {
     "SLOT_CANCELLED": 422,
     "CUSTOMER_ALREADY_BOOKED": 409,
     "DUPLICATE_ACTIVE_ENTRY": 409,
+    "ENTRY_CURRENTLY_OFFERED": 422,
+    "ENTRY_NOT_IN_QUEUE": 409,
 }
 
 
-@router.post("/waitlist", status_code=201)
-@limiter.limit("30/minute")
-async def create_waitlist_entry_route(
-    request: Request,
-    payload: WaitlistEntryCreate,
+async def require_waitlist_operator(
     user_id: int = Depends(verify_user_token),
-):
+) -> tuple[int, int]:
     """
-    Adds a customer to the waitlist for a specific professional and time slot.
-    Only OWNER and STAFF of the organization can operate the waitlist (ROOT is forbidden).
+    FastAPI dependency enforcing that only active OWNER or STAFF users
+    belonging to an organization can operate the waitlist (ROOT is forbidden).
+    Returns (user_id, org_id).
     """
     user = await search_user_by_id(user_id)
     if (
         not user
+        or not bool(user.get("is_active"))
         or user["organization_id"] is None
         or user["role"] not in ("OWNER", "STAFF")
     ):
@@ -49,8 +52,20 @@ async def create_waitlist_entry_route(
             status_code=403,
             detail="You aren't allowed to perform this action.",
         )
+    return user_id, int(user["organization_id"])
 
-    org_id = int(user["organization_id"])
+
+@router.post("/waitlist", status_code=201)
+@limiter.limit("30/minute")
+async def create_waitlist_entry_route(
+    request: Request,
+    payload: WaitlistEntryCreate,
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """
+    Adds a customer to the waitlist for a specific professional and time slot.
+    """
+    user_id, org_id = operator
 
     professional = await search_professional_by_id(payload.professional_id)
     customer = await search_customer_by_id(payload.customer_id)
@@ -121,3 +136,54 @@ async def create_waitlist_entry_route(
     )
 
     return created_entry
+
+
+@router.post("/waitlist/{id}/remove", status_code=200)
+@limiter.limit("30/minute")
+async def remove_waitlist_entry_route(
+    request: Request,
+    id: int,
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """
+    Manually removes an IN_QUEUE waitlist entry (Items 4.2 & 4.3).
+    """
+    user_id, org_id = operator
+
+    try:
+        removed_entry = await remove_waitlist_entry(entry_id=id, org_id=org_id)
+    except WaitlistRuleError as exc:
+        status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
+        if status_code is None:
+            raise RuntimeError(f"Unmapped WaitlistRuleError code: {exc.code}") from exc
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    if removed_entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Waitlist entry not found.",
+        )
+
+    ip_address = get_ip_from_request(request)
+    await log_action(
+        organization_id=org_id,
+        actor_user_id=user_id,
+        action="REMOVE",
+        entity_type="WAITLIST_ENTRY",
+        entity_id=id,
+        old_values={"status": "IN_QUEUE"},
+        new_values={
+            "status": removed_entry["status"],
+            "exit_reason": removed_entry["exit_reason"],
+        },
+        metadata={"source": "api", "version": API_VERSION},
+        ip_address=ip_address,
+    )
+
+    logger.info(
+        f"Waitlist entry removed: id={id}, "
+        f"org_id={org_id}, "
+        f"exit_reason={removed_entry['exit_reason']}"
+    )
+
+    return removed_entry

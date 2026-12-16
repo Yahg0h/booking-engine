@@ -6,6 +6,7 @@ from app.api.v1.services.waitlist_rules import (
     SlotState,
     WaitlistRuleError,
     build_new_waitlist_entry,
+    build_waitlist_entry_removal,
     resolve_offer_expiration,
     resolve_slot_status,
     select_next_eligible_entry,
@@ -696,3 +697,59 @@ def test_build_new_waitlist_entry_allows_previous_inactive_entries(inactive_stat
     )
     assert payload["status"] == "IN_QUEUE"
     assert payload["joined_at"] == now
+
+# ==========================================
+# Tests for 'build_waitlist_entry_removal'
+# ==========================================
+
+def test_build_waitlist_entry_removal_in_queue_succeeds():
+    entry = {
+        "id": 10,
+        "status": "IN_QUEUE",
+        "joined_at": datetime(2026, 12, 15, 9, 0, 0),
+        "attempts": 1,
+        "unseen_expirations": 0,
+    }
+
+    update_payload = build_waitlist_entry_removal(entry)
+
+    assert update_payload == {
+        "status": "CANCELLED",
+        "exit_reason": "REMOVED_BY_ORGANIZATION",
+        "expires_at": None,
+        "next_offer_at": None,
+    }
+
+def test_build_waitlist_entry_removal_offered_raises_422_error():
+    entry = {
+        "id": 10,
+        "status": "OFFERED",
+    }
+
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        build_waitlist_entry_removal(entry)
+
+    assert exc_info.value.code == "ENTRY_CURRENTLY_OFFERED"
+
+@pytest.mark.parametrize("terminal_status", ["CLOSED", "CANCELLED", "CONFIRMED"])
+def test_build_waitlist_entry_removal_terminal_status_raises_409_error(terminal_status):
+    entry = {
+        "id": 10,
+        "status": terminal_status,
+    }
+
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        build_waitlist_entry_removal(entry)
+
+    assert exc_info.value.code == "ENTRY_NOT_IN_QUEUE"
+
+def test_build_waitlist_entry_removal_does_not_mutate_queue_position_fields():
+    """
+    Explicitly verifies that joined_at, attempts, and unseen_expirations are absent
+    from the removal payload so queue order and counters remain untouched.
+    """
+    update_payload = build_waitlist_entry_removal({"id": 10, "status": "IN_QUEUE"})
+
+    assert "joined_at" not in update_payload
+    assert "attempts" not in update_payload
+    assert "unseen_expirations" not in update_payload

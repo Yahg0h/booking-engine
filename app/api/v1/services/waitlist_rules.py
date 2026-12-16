@@ -188,3 +188,36 @@ def build_new_waitlist_entry(
         "notified_at": None,
         "exit_reason": None,
     }
+
+def build_waitlist_entry_removal(
+    entry: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Pure rule that validates manual removal of a waitlist entry (Items 4.2 and 4.3, Section 7).
+
+    Rules:
+    - Only entries with status == 'IN_QUEUE' can be manually removed.
+    - If status == 'OFFERED' -> raises WaitlistRuleError('ENTRY_CURRENTLY_OFFERED') -> HTTP 422.
+    - If status is already terminal (CLOSED, CANCELLED, CONFIRMED) -> raises
+      WaitlistRuleError('ENTRY_NOT_IN_QUEUE') -> HTTP 409.
+    """
+    status = entry.get("status")
+
+    if status == "OFFERED":
+        raise WaitlistRuleError(
+            "ENTRY_CURRENTLY_OFFERED",
+            "This entry has an active offer and cannot be removed directly; please decline the offer first.",
+        )
+
+    if status != "IN_QUEUE":
+        raise WaitlistRuleError(
+            "ENTRY_NOT_IN_QUEUE",
+            "The entry is no longer active in the queue.",
+        )
+
+    return {
+        "status": "CANCELLED",
+        "exit_reason": "REMOVED_BY_ORGANIZATION",
+        "expires_at": None,
+        "next_offer_at": None,
+    }

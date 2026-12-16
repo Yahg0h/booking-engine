@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api.v1.services.waitlist_rules import (
     WaitlistRuleError,
     build_new_waitlist_entry,
+    build_waitlist_entry_removal,
     resolve_slot_status,
 )
 from app.database import engine
@@ -154,3 +155,72 @@ async def create_waitlist_entry(
                 "Customer already has an active entry for this time slot.",
             ) from exc
         raise
+
+async def remove_waitlist_entry(
+    *,
+    entry_id: int,
+    org_id: int,
+) -> dict | None:
+    """
+    Manually removes an IN_QUEUE waitlist entry for an organization (Items 4.2 & 4.3).
+
+    Uses a conditional UPDATE on status = 'IN_QUEUE' for concurrency safety:
+    - Returns None if the entry does not exist or belongs to another organization (route -> 404).
+    - Raises WaitlistRuleError('ENTRY_CURRENTLY_OFFERED') if status == 'OFFERED' (route -> 422).
+    - Raises WaitlistRuleError('ENTRY_NOT_IN_QUEUE') if status is terminal (route -> 409).
+    - Returns the updated entry dict on success.
+    """
+    async with engine.begin() as conn:
+        # First check existence & tenant ownership (cross-tenant returns None -> 404)
+        existing_res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+            {"id": entry_id, "org_id": org_id},
+        )
+        existing = existing_res.mappings().one_or_none()
+        if existing is None:
+            return None
+
+        # Validate pure domain rule before attempting conditional update
+        removal_fields = build_waitlist_entry_removal(dict(existing))
+
+        update_res = await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = :status,
+                    exit_reason = :exit_reason,
+                    expires_at = :expires_at,
+                    next_offer_at = :next_offer_at
+                WHERE id = :id
+                  AND org_id = :org_id
+                  AND status = 'IN_QUEUE'
+                """
+            ),
+            {
+                "id": entry_id,
+                "org_id": org_id,
+                **removal_fields,
+            },
+        )
+
+        # Concurrency guard: another transaction transitioned the row right before the UPDATE
+        if update_res.rowcount == 0:
+            recheck_res = await conn.execute(
+                text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                {"id": entry_id, "org_id": org_id},
+            )
+            current = recheck_res.mappings().one_or_none()
+            if current is None:
+                return None
+            # Raises WaitlistRuleError if status became OFFERED (422) or terminal (409)
+            build_waitlist_entry_removal(dict(current))
+            raise WaitlistRuleError(
+                "ENTRY_NOT_IN_QUEUE",
+                "The entry could not be removed due to a concurrent change.",
+            )
+
+        updated_res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_id},
+        )
+        return dict(updated_res.mappings().one())
