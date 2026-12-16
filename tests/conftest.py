@@ -26,6 +26,7 @@ IDEMPOTENCY_REQUIRED_ROUTES = (
     re.compile(r"^/v1/appointments/\d+$"),
     re.compile(r"^/v1/customers/\d+$"),
     re.compile(r"^/v1/organizations/\d+/settings$"),
+    re.compile(r"^/v1/waitlist$"),
 )
 
 
@@ -93,8 +94,9 @@ async def client():
     import app.api.v1.services.procedure_service as procedure_svc
     import app.api.v1.services.professional_service as professional_svc
     import app.api.v1.services.user_service as user_svc
+    import app.api.v1.services.waitlist_service as waitlist_svc
 
-    svc_modules = [user_svc, org_svc, perm_svc, audit_svc, professional_svc, procedure_svc, customer_svc, appointment_svc]
+    svc_modules = [user_svc, org_svc, perm_svc, audit_svc, professional_svc, procedure_svc, customer_svc, appointment_svc, waitlist_svc]
     for module in svc_modules:
         if hasattr(module, 'engine'):
             module.engine = test_engine

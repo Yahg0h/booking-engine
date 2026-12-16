@@ -43,6 +43,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             r"^PATCH /v1/appointments/\d+$",
             r"^PATCH /v1/customers/\d+$",
             r"^PATCH /v1/organizations/\d+/settings$",
+            r"^POST /v1/waitlist$",
         ]
 
     async def dispatch(self, request: Request, call_next):

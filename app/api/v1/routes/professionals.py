@@ -543,7 +543,7 @@ async def update_working_hour(request: Request, professional_id: int, id: int, w
         raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
 
     # Verify if the new working hour information isn't on a weekday that already has a working hour registered
-    if await check_existing_weekday(workinghours.weekday, id):
+    if await check_existing_weekday(workinghours.weekday, professional_id):
         raise HTTPException(status_code=409, detail="A working hour record already exists for the selected day of the week.")
 
     # Verify if the professional can work on this day (organization must operate on this day)

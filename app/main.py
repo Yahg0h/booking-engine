@@ -70,6 +70,7 @@ from app.api.v1.routes.root.reports import router as root_reports
 from app.api.v1.routes.root.statistics import router as root_statistics
 from app.api.v1.routes.root.users import router as root_users
 from app.api.v1.routes.users import router as users_router
+from app.api.v1.routes.waitlist import router as waitlist_router
 
 
 # Customize OpenAPI schema to include Bearer token
@@ -142,6 +143,8 @@ app.include_router(customers_router)
 app.include_router(availability_router)
 
 app.include_router(appointment_service)
+
+app.include_router(waitlist_router)
 
 # ==== Include all v1 root routes ====
 app.include_router(root_users)

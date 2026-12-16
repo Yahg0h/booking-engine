@@ -4,6 +4,8 @@ import pytest
 
 from app.api.v1.services.waitlist_rules import (
     SlotState,
+    WaitlistRuleError,
+    build_new_waitlist_entry,
     resolve_offer_expiration,
     resolve_slot_status,
     select_next_eligible_entry,
@@ -574,3 +576,123 @@ def test_resolve_slot_status_combinations(
         schedule_cancelled=schedule_cancelled,
     )
     assert result == expected
+
+# ==========================================
+# Tests for 'build_new_waitlist_entry'
+# ==========================================
+
+def test_build_new_waitlist_entry_success():
+    now = datetime(2026, 12, 15, 14, 0, 0)
+    start_at = datetime(2026, 12, 20, 9, 0, 0)
+
+    payload = build_new_waitlist_entry(
+        org_id=1,
+        professional_id=10,
+        start_at=start_at,
+        customer_id=55,
+        slot_status=SlotState.CONFIRMED,
+        customer_has_active_appointment=False,
+        customer_entries_in_slot=[],
+        now=now,
+    )
+
+    assert payload == {
+        "org_id": 1,
+        "professional_id": 10,
+        "start_at": start_at,
+        "customer_id": 55,
+        "status": "IN_QUEUE",
+        "joined_at": now,
+        "expires_at": None,
+        "viewed_at": None,
+        "attempts": 0,
+        "unseen_expirations": 0,
+        "next_offer_at": None,
+        "notified_at": None,
+        "exit_reason": None,
+    }
+
+
+def test_build_new_waitlist_entry_rejects_cancelled_slot():
+    now = datetime(2026, 12, 15, 14, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        build_new_waitlist_entry(
+            org_id=1,
+            professional_id=10,
+            start_at=datetime(2026, 12, 20, 9, 0, 0),
+            customer_id=55,
+            slot_status=SlotState.CANCELLED,
+            customer_has_active_appointment=False,
+            customer_entries_in_slot=[],
+            now=now,
+        )
+    assert exc_info.value.code == "SLOT_CANCELLED"
+
+
+def test_build_new_waitlist_entry_cancelled_slot_takes_precedence_over_booked_customer():
+    """Fixes precedence: CANCELLED slot (422) must win over customer_has_active_appointment (409)."""
+    now = datetime(2026, 12, 15, 14, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        build_new_waitlist_entry(
+            org_id=1,
+            professional_id=10,
+            start_at=datetime(2026, 12, 20, 9, 0, 0),
+            customer_id=55,
+            slot_status=SlotState.CANCELLED,
+            customer_has_active_appointment=True,
+            customer_entries_in_slot=[{"id": 1, "status": "IN_QUEUE"}],
+            now=now,
+        )
+    assert exc_info.value.code == "SLOT_CANCELLED"
+
+
+def test_build_new_waitlist_entry_rejects_customer_with_active_appointment():
+    now = datetime(2026, 12, 15, 14, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        build_new_waitlist_entry(
+            org_id=1,
+            professional_id=10,
+            start_at=datetime(2026, 12, 20, 9, 0, 0),
+            customer_id=55,
+            slot_status=SlotState.CONFIRMED,
+            customer_has_active_appointment=True,
+            customer_entries_in_slot=[],
+            now=now,
+        )
+    assert exc_info.value.code == "CUSTOMER_ALREADY_BOOKED"
+
+
+@pytest.mark.parametrize("active_status", ["IN_QUEUE", "OFFERED"])
+def test_build_new_waitlist_entry_rejects_duplicate_active_entry(active_status):
+    now = datetime(2026, 12, 15, 14, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        build_new_waitlist_entry(
+            org_id=1,
+            professional_id=10,
+            start_at=datetime(2026, 12, 20, 9, 0, 0),
+            customer_id=55,
+            slot_status=SlotState.BLOCKED,
+            customer_has_active_appointment=False,
+            customer_entries_in_slot=[{"id": 1, "status": active_status}],
+            now=now,
+        )
+    assert exc_info.value.code == "DUPLICATE_ACTIVE_ENTRY"
+
+
+@pytest.mark.parametrize("inactive_status", ["CLOSED", "CANCELLED", "CONFIRMED"])
+def test_build_new_waitlist_entry_allows_previous_inactive_entries(inactive_status):
+    now = datetime(2026, 12, 15, 14, 0, 0)
+    start_at = datetime(2026, 12, 20, 9, 0, 0)
+
+    payload = build_new_waitlist_entry(
+        org_id=1,
+        professional_id=10,
+        start_at=start_at,
+        customer_id=55,
+        slot_status=SlotState.FREE,
+        customer_has_active_appointment=False,
+        customer_entries_in_slot=[{"id": 1, "status": inactive_status}],
+        now=now,
+    )
+    assert payload["status"] == "IN_QUEUE"
+    assert payload["joined_at"] == now

@@ -125,3 +125,66 @@ def resolve_slot_status(
         return SlotState.BLOCKED
 
     return SlotState.FREE
+
+class WaitlistRuleError(ValueError):
+    """Domain validation error carrying an explicit error code for HTTP mapping."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+def build_new_waitlist_entry(
+    *,
+    org_id: int,
+    professional_id: int,
+    start_at: datetime,
+    customer_id: int,
+    slot_status: SlotState,
+    customer_has_active_appointment: bool,
+    customer_entries_in_slot: Sequence[dict[str, Any]],
+    now: datetime,
+) -> dict[str, Any]:
+    """
+    Pure rule that validates entry into a waitlist slot (Section 4) and builds
+    the initial row payload.
+
+    Precedence order:
+    1. Slot CANCELLED -> raises WaitlistRuleError('SLOT_CANCELLED') -> HTTP 422
+    2. Customer already has active appointment in slot -> raises WaitlistRuleError('CUSTOMER_ALREADY_BOOKED') -> HTTP 409
+    3. Customer already has active entry (IN_QUEUE or OFFERED) -> raises WaitlistRuleError('DUPLICATE_ACTIVE_ENTRY') -> HTTP 409
+    """
+    if slot_status == SlotState.CANCELLED:
+        raise WaitlistRuleError("SLOT_CANCELLED", "Appointment cancelled.")
+
+    if customer_has_active_appointment:
+        raise WaitlistRuleError(
+            "CUSTOMER_ALREADY_BOOKED",
+            "Customer already has an appointment scheduled for this time slot.",
+        )
+
+    has_active_entry = any(
+        entry.get("status") in {"IN_QUEUE", "OFFERED"}
+        for entry in customer_entries_in_slot
+    )
+    if has_active_entry:
+        raise WaitlistRuleError(
+            "DUPLICATE_ACTIVE_ENTRY",
+            "Customer already has an active entry for this time slot.",
+        )
+
+    return {
+        "org_id": org_id,
+        "professional_id": professional_id,
+        "start_at": start_at,
+        "customer_id": customer_id,
+        "status": "IN_QUEUE",
+        "joined_at": now,
+        "expires_at": None,
+        "viewed_at": None,
+        "attempts": 0,
+        "unseen_expirations": 0,
+        "next_offer_at": None,
+        "notified_at": None,
+        "exit_reason": None,
+    }

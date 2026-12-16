@@ -1,0 +1,123 @@
+"""
+Routes for managing waitlist entries.
+"""
+import logging
+from datetime import UTC
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from app.api.v1.middleware.rate_limiter import limiter
+from app.api.v1.schemas.schemas import WaitlistEntryCreate
+from app.api.v1.services.audit_service import get_ip_from_request, log_action
+from app.api.v1.services.auth_service import verify_user_token
+from app.api.v1.services.customer_service import search_customer_by_id
+from app.api.v1.services.professional_service import search_professional_by_id
+from app.api.v1.services.user_service import search_user_by_id
+from app.api.v1.services.waitlist_rules import WaitlistRuleError
+from app.api.v1.services.waitlist_service import create_waitlist_entry
+from app.config import API_VERSION
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/v1")
+
+WAITLIST_ERROR_STATUS_MAP: dict[str, int] = {
+    "SLOT_CANCELLED": 422,
+    "CUSTOMER_ALREADY_BOOKED": 409,
+    "DUPLICATE_ACTIVE_ENTRY": 409,
+}
+
+
+@router.post("/waitlist", status_code=201)
+@limiter.limit("30/minute")
+async def create_waitlist_entry_route(
+    request: Request,
+    payload: WaitlistEntryCreate,
+    user_id: int = Depends(verify_user_token),
+):
+    """
+    Adds a customer to the waitlist for a specific professional and time slot.
+    Only OWNER and STAFF of the organization can operate the waitlist (ROOT is forbidden).
+    """
+    user = await search_user_by_id(user_id)
+    if (
+        not user
+        or user["organization_id"] is None
+        or user["role"] not in ("OWNER", "STAFF")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You aren't allowed to perform this action.",
+        )
+
+    org_id = int(user["organization_id"])
+
+    professional = await search_professional_by_id(payload.professional_id)
+    customer = await search_customer_by_id(payload.customer_id)
+
+    if not professional or not customer:
+        raise HTTPException(
+            status_code=404,
+            detail="Professional or customer not found.",
+        )
+
+    if (
+        int(professional["organization_id"]) != org_id
+        or int(customer["organization_id"]) != org_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Professional or customer does not belong to your organization.",
+        )
+
+    if not professional.get("is_active") or not customer.get("is_active"):
+        raise HTTPException(
+            status_code=422,
+            detail="Professional or customer is inactive.",
+        )
+
+    # Convert timezone-aware start_at to UTC-naive (project MySQL DATETIME convention)
+    slot_start = payload.start_at.astimezone(UTC).replace(tzinfo=None)
+
+    try:
+        created_entry = await create_waitlist_entry(
+            org_id=org_id,
+            professional_id=payload.professional_id,
+            start_at=slot_start,
+            customer_id=payload.customer_id,
+        )
+    except WaitlistRuleError as exc:
+        status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
+        if status_code is None:
+            raise RuntimeError(f"Unmapped WaitlistRuleError code: {exc.code}") from exc
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    # ==== AUDIT LOGS ENTRY ====
+    ip_address = get_ip_from_request(request)
+    await log_action(
+        organization_id=org_id,
+        actor_user_id=user_id,
+        action="CREATE",
+        entity_type="WAITLIST_ENTRY",
+        entity_id=created_entry["id"],
+        old_values=None,
+        new_values={
+            "org_id": org_id,
+            "professional_id": payload.professional_id,
+            "customer_id": payload.customer_id,
+            "start_at": slot_start.isoformat(),
+            "status": created_entry["status"],
+        },
+        metadata={"source": "api", "version": API_VERSION},
+        ip_address=ip_address,
+    )
+
+    logger.info(
+        f"Waitlist entry created: id={created_entry['id']}, "
+        f"org_id={org_id}, "
+        f"professional_id={payload.professional_id}, "
+        f"customer_id={payload.customer_id}, "
+        f"start_at={slot_start.isoformat()}"
+    )
+
+    return created_entry
