@@ -2,7 +2,7 @@
 Routes for managing waitlist entries.
 """
 import logging
-from datetime import UTC
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -16,6 +16,7 @@ from app.api.v1.services.user_service import search_user_by_id
 from app.api.v1.services.waitlist_rules import WaitlistRuleError
 from app.api.v1.services.waitlist_service import (
     create_waitlist_entry,
+    mark_waitlist_offer_opened,
     remove_waitlist_entry,
 )
 from app.config import API_VERSION
@@ -31,6 +32,8 @@ WAITLIST_ERROR_STATUS_MAP: dict[str, int] = {
     "DUPLICATE_ACTIVE_ENTRY": 409,
     "ENTRY_CURRENTLY_OFFERED": 422,
     "ENTRY_NOT_IN_QUEUE": 409,
+    "ENTRY_NOT_OFFERED": 409,
+    "OFFER_EXPIRED": 409,
 }
 
 
@@ -188,3 +191,43 @@ async def remove_waitlist_entry_route(
     )
 
     return removed_entry
+
+
+@router.post("/waitlist/{id}/open", status_code=200)
+@limiter.limit("60/minute")
+async def open_waitlist_offer_route(
+    request: Request,
+    id: int,
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """
+    Marks an OFFERED waitlist entry as viewed (sets viewed_at on first open;
+    subsequent opens preserve the original viewed_at and return 200).
+    """
+    user_id, org_id = operator
+
+    try:
+        opened_entry = await mark_waitlist_offer_opened(
+            entry_id=id,
+            org_id=org_id,
+        )
+    except WaitlistRuleError as exc:
+        status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
+        if status_code is None:
+            raise RuntimeError(f"Unmapped WaitlistRuleError code: {exc.code}") from exc
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    if opened_entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Waitlist entry not found.",
+        )
+
+    logger.info(
+        f"Waitlist offer opened: id={id}, "
+        f"org_id={org_id}, "
+        f"actor_user_id={user_id}, "
+        f"viewed_at={opened_entry['viewed_at'].isoformat()}"
+    )
+
+    return opened_entry

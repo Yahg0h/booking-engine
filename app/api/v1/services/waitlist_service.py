@@ -81,7 +81,7 @@ async def _fetch_slot_facts(
 
     return schedule_cancelled, active_appointments, slot_entries
 
-async def _lock_professional(conn: AsyncConnection, professional_id: int) -> None:
+async def lock_professional(conn: AsyncConnection, professional_id: int) -> None:
     """
     Serializes slot state transitions per professional (locking parent row first
     to prevent phantom reads between waitlist entry creation and cancellation
@@ -109,7 +109,7 @@ async def create_waitlist_entry(
 
     try:
         async with engine.begin() as conn:
-            await _lock_professional(conn, professional_id)
+            await lock_professional(conn, professional_id)
             schedule_cancelled, active_appointments, slot_entries = await _fetch_slot_facts(
                 conn,
                 org_id=org_id,
@@ -277,7 +277,7 @@ async def offer_next_eligible_for_slot(
     to the next eligible IN_QUEUE entry inside the caller's transaction (`conn`),
     locking slot rows with FOR UPDATE and guarding with rowcount.
     """
-    await _lock_professional(conn, professional_id)
+    await lock_professional(conn, professional_id)
     schedule_cancelled, active_appointments, slot_entries = await _fetch_slot_facts(
         conn,
         org_id=org_id,
@@ -325,3 +325,72 @@ async def offer_next_eligible_for_slot(
         {"id": next_entry["id"], "org_id": org_id},
     )
     return dict(updated_res.mappings().one())
+
+async def mark_waitlist_offer_opened(
+    *,
+    entry_id: int,
+    org_id: int,
+    now: datetime | None = None,
+) -> dict | None:
+    """
+    Records `viewed_at` on the first open of an OFFERED waitlist entry (Item 5.2).
+
+    - Returns None if the entry does not exist or belongs to another organization (route -> 404).
+    - Raises WaitlistRuleError('ENTRY_NOT_OFFERED') if status != 'OFFERED' (route -> 409).
+    - Sets `viewed_at = now` only when `viewed_at IS NULL`; subsequent calls preserve
+      the original timestamp and return the current row.
+    """
+    current_time = now or datetime.now(UTC).replace(tzinfo=None)
+
+    async with engine.begin() as conn:
+        existing_res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+            {"id": entry_id, "org_id": org_id},
+        )
+        existing = existing_res.mappings().one_or_none()
+        if existing is None:
+            return None
+
+        if existing["status"] != "OFFERED":
+            raise WaitlistRuleError(
+                "ENTRY_NOT_OFFERED",
+                "Only entries with an active offer (OFFERED) can be opened.",
+            )
+
+        if existing["expires_at"] is not None and existing["expires_at"] <= current_time:
+         raise WaitlistRuleError(
+             "OFFER_EXPIRED",
+             "This offer has already expired and can no longer be opened.",
+         )
+
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET viewed_at = :now
+                WHERE id = :id
+                AND org_id = :org_id
+                AND status = 'OFFERED'
+                AND viewed_at IS NULL
+                AND expires_at > :now
+                """
+            ),
+            {
+                "id": entry_id,
+                "org_id": org_id,
+                "now": current_time,
+            },
+        )
+
+        updated_res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+            {"id": entry_id, "org_id": org_id},
+        )
+        current = updated_res.mappings().one()
+        if current["status"] != "OFFERED":
+            raise WaitlistRuleError(
+                "ENTRY_NOT_OFFERED",
+                "The offer is no longer active.",
+            )
+
+        return dict(current)

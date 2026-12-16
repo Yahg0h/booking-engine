@@ -11,7 +11,10 @@ from app.api.v1.services.cache_service import acquire_lock, release_lock
 from app.api.v1.services.procedure_service import search_procedure_by_id
 from app.api.v1.services.professional_service import search_professional_by_user_id
 from app.api.v1.services.user_service import search_user_by_id
-from app.api.v1.services.waitlist_service import offer_next_eligible_for_slot
+from app.api.v1.services.waitlist_service import (
+    lock_professional,
+    offer_next_eligible_for_slot,
+)
 from app.database import engine
 
 
@@ -299,6 +302,7 @@ async def cancel_appointment_with_waitlist(
     Returns (is_canceled, offered_entry_or_none).
     """
     async with engine.begin() as conn:
+        await lock_professional(conn, int(appointment["professional_id"]))
         await appointment_canceled(appointment["id"], conn=conn)
 
         offered_entry = await offer_next_eligible_for_slot(
