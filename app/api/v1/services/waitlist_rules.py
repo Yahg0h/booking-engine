@@ -157,6 +157,12 @@ def build_new_waitlist_entry(
     if slot_status == SlotState.CANCELLED:
         raise WaitlistRuleError("SLOT_CANCELLED", "Appointment cancelled.")
 
+    if slot_status == SlotState.FREE:
+        raise WaitlistRuleError(
+            "SLOT_IS_FREE",
+            "The time slot is available; book your appointment directly, without having to join a queue.",
+        )
+
     if customer_has_active_appointment:
         raise WaitlistRuleError(
             "CUSTOMER_ALREADY_BOOKED",
@@ -220,4 +226,26 @@ def build_waitlist_entry_removal(
         "exit_reason": "REMOVED_BY_ORGANIZATION",
         "expires_at": None,
         "next_offer_at": None,
+    }
+
+def build_waitlist_offer(
+    entry: dict[str, Any],
+    *,
+    offer_minutes: int,
+    now: datetime,
+) -> dict[str, Any]:
+    """
+    Pure rule that builds the update payload to transition an eligible IN_QUEUE
+    entry into an active OFFERED state.
+    """
+    if entry.get("status") != "IN_QUEUE":
+        raise WaitlistRuleError(
+            "ENTRY_NOT_IN_QUEUE",
+            "Only IN_QUEUE entries can receive an offer.",
+        )
+
+    return {
+        "status": "OFFERED",
+        "expires_at": now + timedelta(minutes=offer_minutes),
+        "viewed_at": None,
     }

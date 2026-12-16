@@ -13,6 +13,7 @@ from app.api.v1.middleware.rate_limiter import limiter
 from app.api.v1.schemas.schemas import AppointmentCreate, AppointmentUpdate
 from app.api.v1.services.appointment_service import (
     appointment_canceled,
+    cancel_appointment_with_waitlist,
     check_appointment_access,
     create_appointment,
     list_appointments_filtered,
@@ -365,21 +366,23 @@ async def cancel_appointment(request: Request, id: int, user_id: int = Depends(v
             detail=f"Cannot cancel appointment less than {settings['cancellation_buffer_hours']} hours before the scheduled time."
         )
 
-    # Cancel the appointment
-    is_canceled = await appointment_canceled(id)
+    # Cancel the appointment and trigger waitlist offer in the same transaction
+    now_naive = now.replace(tzinfo=None)
+    is_canceled, offered_entry = await cancel_appointment_with_waitlist(
+        appointment=dict(appointment),
+        offer_minutes=int(settings["waitlist_offer_minutes"]),
+        now=now_naive,
+    )
 
     if is_canceled:
-        # ==== AUDIT LOGS ENTRY ====
-        # Add new values to a dict and log action
+        # ==== AUDIT LOGS ENTRY (APPOINTMENT) ====
         old_values = appointment
         new_values = {
             "status": "CANCELLED"
         }
 
-        # Get IP Address
+        # Get IP Address and organization_id
         ip_address = get_ip_from_request(request)
-
-        # Get organization id
         appointment_organization_id = int(appointment["organization_id"]) if appointment["organization_id"] else None
 
         # Log action
@@ -394,7 +397,35 @@ async def cancel_appointment(request: Request, id: int, user_id: int = Depends(v
             metadata={"source": "api", "version": API_VERSION},
             ip_address=ip_address
         )
-        # ==== END OF AUDIT LOGS ENTRY ====
+
+        # ==== AUDIT LOGS ENTRY (WAITLIST OFFER, IF TRIGGERED) ====
+        if offered_entry is not None:
+            await log_action(
+                organization_id=appointment_organization_id,
+                actor_user_id=user_id,
+                action="OFFER",
+                entity_type="WAITLIST_ENTRY",
+                entity_id=offered_entry["id"],
+                old_values={"status": "IN_QUEUE"},
+                new_values={
+                    "status": offered_entry["status"],
+                    "expires_at": offered_entry["expires_at"].isoformat(),
+                },
+                metadata={
+                    "source": "api",
+                    "trigger": "appointment_canceled",
+                    "appointment_id": id,
+                    "version": API_VERSION,
+                },
+                ip_address=ip_address,
+            )
+
+            logger.info(
+                f"Waitlist offer created from appointment cancellation: "
+                f"waitlist_entry_id={offered_entry['id']}, "
+                f"appointment_id={id}, "
+                f"org_id={appointment_organization_id}"
+            )
 
         # ==== STRUCTURED LOGGING ====
         logger.info(

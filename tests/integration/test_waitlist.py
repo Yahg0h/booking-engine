@@ -3,11 +3,14 @@ Integration tests for /v1/waitlist routes.
 """
 
 import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy import text
 
 import app.database as db_module
+from app.api.v1.services import waitlist_service
 from app.api.v1.services.waitlist_rules import SlotState, resolve_slot_status
 from tests.conftest import (
     api_create_staff,
@@ -18,6 +21,76 @@ from tests.conftest import (
     unique_name,
 )
 
+
+async def _create_future_appointment(
+    *,
+    org_id: int,
+    customer_id: int,
+    professional_id: int,
+    procedure_id: int,
+    start_at_naive: datetime,
+) -> int:
+    end_at_naive = start_at_naive + timedelta(minutes=30)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO appointments (
+                    organization_id, customer_id, professional_id, procedure_id,
+                    start_at, end_at, status
+                )
+                VALUES (
+                    :org_id, :cust_id, :prof_id, :proc_id,
+                    :start_at, :end_at, 'SCHEDULED'
+                )
+                """
+            ),
+            {
+                "org_id": org_id,
+                "cust_id": customer_id,
+                "prof_id": professional_id,
+                "proc_id": procedure_id,
+                "start_at": start_at_naive,
+                "end_at": end_at_naive,
+            },
+        )
+        q = await conn.execute(
+            text("SELECT id FROM appointments WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": org_id},
+        )
+        return q.scalar()
+
+async def _occupy_slot_with_other_customer(
+    *,
+    org_id: int,
+    professional_id: int,
+    procedure_id: int,
+    start_at_naive: datetime,
+) -> int:
+    """Creates a secondary customer and books an active appointment so the slot is CONFIRMED."""
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO customers (organization_id, name, email, phone, is_active)
+                VALUES (:org_id, :name, :email, '11911111111', TRUE)
+                """
+            ),
+            {"org_id": org_id, "name": unique_name("Holder"), "email": unique_email()},
+        )
+        holder_q = await conn.execute(
+            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": org_id},
+        )
+        holder_id = holder_q.scalar()
+
+    return await _create_future_appointment(
+        org_id=org_id,
+        customer_id=holder_id,
+        professional_id=professional_id,
+        procedure_id=procedure_id,
+        start_at_naive=start_at_naive,
+    )
 
 async def _seed_waitlist_fixtures(
     org_id: int,
@@ -100,6 +173,12 @@ async def test_create_waitlist_entry_success_as_owner_and_staff(client, role):
         actor_id = staff["id"]
 
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=datetime(2026, 12, 25, 10, 0, 0),
+    )
 
     response = await client.post(
         "/v1/waitlist",
@@ -410,7 +489,7 @@ async def test_create_waitlist_entry_cancelled_appointment_does_not_block(client
         headers=data["owner_headers"],
     )
 
-    assert response.status_code == 201, response.text
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -419,6 +498,12 @@ async def test_create_waitlist_entry_duplicate_active_entry_returns_409(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=datetime(2026, 12, 25, 10, 0, 0),
+    )
     payload = {
         "professional_id": seeded["professional_id"],
         "customer_id": seeded["customer_id"],
@@ -438,6 +523,12 @@ async def test_create_waitlist_entry_concurrent_race_one_succeeds_one_returns_40
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=datetime(2026, 12, 25, 11, 0, 0),
+    )
     payload = {
         "professional_id": seeded["professional_id"],
         "customer_id": seeded["customer_id"],
@@ -482,6 +573,12 @@ async def test_remove_waitlist_entry_in_queue_preserves_others_and_frees_slot(cl
     staff_headers = await api_login_headers(client, staff["email"], staff["password"])
 
     seeded_1 = await _seed_waitlist_fixtures(data["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=datetime(2026, 12, 26, 10, 0, 0),
+    )
     # Create second customer under same org
     async with db_module.engine.begin() as conn:
         await conn.execute(
@@ -584,6 +681,12 @@ async def test_remove_waitlist_entry_offered_returns_422_and_does_not_modify_db(
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=datetime(2026, 12, 26, 11, 0, 0),
+    )
 
     create_resp = await client.post(
         "/v1/waitlist",
@@ -634,6 +737,12 @@ async def test_remove_waitlist_entry_already_terminal_returns_409(client, termin
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=datetime(2026, 12, 26, 12, 0, 0),
+    )
 
     create_resp = await client.post(
         "/v1/waitlist",
@@ -673,6 +782,12 @@ async def test_remove_waitlist_entry_staff_from_other_org_returns_404(client):
     staff_a_headers = await api_login_headers(client, staff_a["email"], staff_a["password"])
 
     seeded_b = await _seed_waitlist_fixtures(org_b["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=org_b["org"]["id"],
+        professional_id=seeded_b["professional_id"],
+        procedure_id=seeded_b["procedure_id"],
+        start_at_naive=datetime(2026, 12, 26, 13, 0, 0),
+    )
     create_b = await client.post(
         "/v1/waitlist",
         json={
@@ -708,6 +823,12 @@ async def test_remove_waitlist_entry_root_returns_403(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=datetime(2026, 12, 26, 14, 0, 0),
+    )
 
     create_resp = await client.post(
         "/v1/waitlist",
@@ -736,6 +857,12 @@ async def test_remove_waitlist_entry_twice_returns_409_on_second_attempt(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+    await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=datetime(2026, 12, 26, 15, 0, 0),
+    )
 
     create_resp = await client.post(
         "/v1/waitlist",
@@ -759,3 +886,437 @@ async def test_remove_waitlist_entry_twice_returns_409_on_second_attempt(client)
         headers=data["owner_headers"],
     )
     assert second_remove.status_code == 409
+
+@pytest.mark.asyncio
+async def test_cancel_appointment_offers_next_eligible_in_waitlist_and_logs_audit(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    # Second customer to hold the initial appointment
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO customers (organization_id, name, email, phone, is_active)
+                VALUES (:org_id, :name, :email, '11977777777', TRUE)
+                """
+            ),
+            {"org_id": data["org"]["id"], "name": unique_name("Holder"), "email": unique_email()},
+        )
+        holder_q = await conn.execute(
+            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": data["org"]["id"]},
+        )
+        holder_customer_id = holder_q.scalar()
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_naive = slot_utc.replace(tzinfo=None)
+
+    appt_id = await _create_future_appointment(
+        org_id=data["org"]["id"],
+        customer_id=holder_customer_id,
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    wl_resp = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": slot_utc.isoformat(),
+        },
+        headers=data["owner_headers"],
+    )
+    assert wl_resp.status_code == 201
+    entry_id = wl_resp.json()["id"]
+
+    cancel_resp = await client.delete(
+        f"/v1/appointments/{appt_id}",
+        headers=data["owner_headers"],
+    )
+    assert cancel_resp.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        wl_q = await conn.execute(
+            text("SELECT status, expires_at, viewed_at FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_id},
+        )
+        wl_row = wl_q.mappings().one()
+
+        audit_q = await conn.execute(
+            text(
+                """
+                SELECT actor_user_id, action, entity_type, entity_id
+                FROM audit_logs
+                WHERE entity_type = 'WAITLIST_ENTRY' AND entity_id = :id AND action = 'OFFER'
+                """
+            ),
+            {"id": entry_id},
+        )
+        audit_row = audit_q.mappings().one_or_none()
+
+    assert wl_row["status"] == "OFFERED"
+    assert wl_row["expires_at"] is not None
+    assert wl_row["viewed_at"] is None
+    assert audit_row is not None
+    assert audit_row["actor_user_id"] == data["owner"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_appointment_with_empty_waitlist_succeeds_without_offer(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    appt_id = await _create_future_appointment(
+        org_id=data["org"]["id"],
+        customer_id=seeded["customer_id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_utc.replace(tzinfo=None),
+    )
+
+    cancel_resp = await client.delete(
+        f"/v1/appointments/{appt_id}",
+        headers=data["owner_headers"],
+    )
+    assert cancel_resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_cancel_appointment_when_all_entries_in_cooldown_makes_no_offer(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO customers (organization_id, name, email, phone, is_active)
+                VALUES (:org_id, :name, :email, '11966666666', TRUE)
+                """
+            ),
+            {"org_id": data["org"]["id"], "name": unique_name("Holder2"), "email": unique_email()},
+        )
+        holder_q = await conn.execute(
+            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": data["org"]["id"]},
+        )
+        holder_id = holder_q.scalar()
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_naive = slot_utc.replace(tzinfo=None)
+    appt_id = await _create_future_appointment(
+        org_id=data["org"]["id"],
+        customer_id=holder_id,
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    wl_resp = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": slot_utc.isoformat(),
+        },
+        headers=data["owner_headers"],
+    )
+    entry_id = wl_resp.json()["id"]
+
+    # Put entry in future cooldown
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE waitlist_entries SET next_offer_at = :future WHERE id = :id"),
+            {"future": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=10), "id": entry_id},
+        )
+
+    cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+    assert cancel_resp.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        status_q = await conn.execute(
+            text("SELECT status FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_id},
+        )
+        assert status_q.scalar() == "IN_QUEUE"
+
+
+@pytest.mark.asyncio
+async def test_cancel_appointment_when_slot_already_has_offer_does_not_create_second_offer(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded_1 = await _seed_waitlist_fixtures(data["org"]["id"])
+    seeded_2 = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_naive = slot_utc.replace(tzinfo=None)
+    appt_id = await _create_future_appointment(
+        org_id=data["org"]["id"],
+        customer_id=seeded_2["customer_id"],
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    # Insert an already OFFERED entry + an eligible IN_QUEUE entry
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status, joined_at, expires_at
+                )
+                VALUES (
+                    :org_id, :prof_id, :start_at, :cust_id, 'OFFERED', :joined, :expires
+                )
+                """
+            ),
+            {
+                "org_id": data["org"]["id"],
+                "prof_id": seeded_1["professional_id"],
+                "start_at": slot_naive,
+                "cust_id": seeded_1["customer_id"],
+                "joined": slot_naive - timedelta(hours=2),
+                "expires": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=10),
+            },
+        )
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status, joined_at
+                )
+                VALUES (
+                    :org_id, :prof_id, :start_at, :cust_id, 'IN_QUEUE', :joined
+                )
+                """
+            ),
+            {
+                "org_id": data["org"]["id"],
+                "prof_id": seeded_1["professional_id"],
+                "start_at": slot_naive,
+                "cust_id": seeded_2["customer_id"],
+                "joined": slot_naive - timedelta(hours=1),
+            },
+        )
+
+    cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+    assert cancel_resp.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        offered_count_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM waitlist_entries
+                WHERE org_id = :org_id AND professional_id = :prof_id
+                AND start_at = :start_at AND status = 'OFFERED'
+                """
+            ),
+            {
+                "org_id": data["org"]["id"],
+                "prof_id": seeded_1["professional_id"],
+                "start_at": slot_naive,
+            },
+        )
+        assert offered_count_q.scalar() == 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_appointment_rolls_back_when_waitlist_offer_fails_mid_transaction(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO customers (organization_id, name, email, phone, is_active)
+                VALUES (:org_id, :name, :email, '11955555555', TRUE)
+                """
+            ),
+            {"org_id": data["org"]["id"], "name": unique_name("Holder3"), "email": unique_email()},
+        )
+        holder_q = await conn.execute(
+            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": data["org"]["id"]},
+        )
+        holder_id = holder_q.scalar()
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_naive = slot_utc.replace(tzinfo=None)
+    appt_id = await _create_future_appointment(
+        org_id=data["org"]["id"],
+        customer_id=holder_id,
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": slot_utc.isoformat(),
+        },
+        headers=data["owner_headers"],
+    )
+
+    with (
+        pytest.raises(RuntimeError, match="Simulated mid-transaction failure"),
+        patch.object(
+            waitlist_service,
+            "build_waitlist_offer",
+            side_effect=RuntimeError("Simulated mid-transaction failure"),
+        ),
+    ):
+        await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+
+    # Appointment must remain SCHEDULED due to atomic rollback
+    async with db_module.engine.connect() as conn:
+        appt_status_q = await conn.execute(
+            text("SELECT status FROM appointments WHERE id = :id"),
+            {"id": appt_id},
+        )
+        assert appt_status_q.scalar() == "SCHEDULED"
+
+
+@pytest.mark.asyncio
+async def test_create_waitlist_entry_on_free_slot_returns_422(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    response = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": "2026-12-25T10:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_cancel_appointment_when_schedule_is_cancelled_makes_no_offer(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_naive = slot_utc.replace(tzinfo=None)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    wl_resp = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": slot_utc.isoformat(),
+        },
+        headers=data["owner_headers"],
+    )
+    assert wl_resp.status_code == 201
+    entry_id = wl_resp.json()["id"]
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO blackouts (professional_id, start_at, end_at, reason, status)
+                VALUES (:prof_id, :b_start, :b_end, 'Schedule cancelled', 'ACCEPTED')
+                """
+            ),
+            {
+                "prof_id": seeded["professional_id"],
+                "b_start": slot_naive - timedelta(hours=1),
+                "b_end": slot_naive + timedelta(hours=1),
+            },
+        )
+
+    cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+    assert cancel_resp.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        status_q = await conn.execute(
+            text("SELECT status FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_id},
+        )
+        assert status_q.scalar() == "IN_QUEUE"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cancel_appointment_and_join_waitlist_never_leaves_in_queue_on_free_slot(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_naive = slot_utc.replace(tzinfo=None)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    cancel_resp, join_resp = await asyncio.gather(
+        client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"]),
+        client.post(
+            "/v1/waitlist",
+            json={
+                "professional_id": seeded["professional_id"],
+                "customer_id": seeded["customer_id"],
+                "start_at": slot_utc.isoformat(),
+            },
+            headers=data["owner_headers"],
+        ),
+    )
+
+    assert cancel_resp.status_code == 200
+    assert join_resp.status_code in (201, 422)
+
+    async with db_module.engine.connect() as conn:
+        entries_q = await conn.execute(
+            text(
+                """
+                SELECT status FROM waitlist_entries
+                WHERE org_id = :org_id AND professional_id = :prof_id AND start_at = :start_at
+                """
+            ),
+            {
+                "org_id": data["org"]["id"],
+                "prof_id": seeded["professional_id"],
+                "start_at": slot_naive,
+            },
+        )
+        statuses = [row["status"] for row in entries_q.mappings().all()]
+
+    if join_resp.status_code == 201:
+        assert statuses == ["OFFERED"]
+    else:
+        assert statuses == []

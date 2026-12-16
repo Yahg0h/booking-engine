@@ -2,14 +2,95 @@ from datetime import UTC, datetime
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.v1.services.waitlist_rules import (
     WaitlistRuleError,
     build_new_waitlist_entry,
     build_waitlist_entry_removal,
+    build_waitlist_offer,
     resolve_slot_status,
+    select_next_eligible_entry,
 )
 from app.database import engine
+
+
+async def _fetch_slot_facts(
+    conn: AsyncConnection,
+    *,
+    org_id: int,
+    professional_id: int,
+    start_at: datetime,
+    for_update: bool = False,
+) -> tuple[bool, list[dict], list[dict]]:
+    """
+    Shared helper that reads schedule blackout status, active appointments,
+    and waitlist entries for a single slot within `conn`.
+    """
+    blackout_res = await conn.execute(
+        text(
+            """
+            SELECT 1 FROM blackouts
+            WHERE professional_id = :professional_id
+              AND status = 'ACCEPTED'
+              AND start_at <= :start_at
+              AND end_at > :start_at
+            LIMIT 1
+            """
+        ),
+        {"professional_id": professional_id, "start_at": start_at},
+    )
+    schedule_cancelled = blackout_res.first() is not None
+
+    appt_res = await conn.execute(
+        text(
+            """
+            SELECT customer_id FROM appointments
+            WHERE organization_id = :org_id
+              AND professional_id = :professional_id
+              AND start_at = :start_at
+              AND status != 'CANCELLED'
+            """
+        ),
+        {
+            "org_id": org_id,
+            "professional_id": professional_id,
+            "start_at": start_at,
+        },
+    )
+    active_appointments = [dict(row) for row in appt_res.mappings().all()]
+
+    lock_clause = " FOR UPDATE" if for_update else ""
+    entries_res = await conn.execute(
+        text(
+            f"""
+            SELECT * FROM waitlist_entries
+            WHERE org_id = :org_id
+              AND professional_id = :professional_id
+              AND start_at = :start_at
+            ORDER BY joined_at ASC, id ASC{lock_clause}
+            """
+        ),
+        {
+            "org_id": org_id,
+            "professional_id": professional_id,
+            "start_at": start_at,
+        },
+    )
+    slot_entries = [dict(row) for row in entries_res.mappings().all()]
+
+    return schedule_cancelled, active_appointments, slot_entries
+
+async def _lock_professional(conn: AsyncConnection, professional_id: int) -> None:
+    """
+    Serializes slot state transitions per professional (locking parent row first
+    to prevent phantom reads between waitlist entry creation and cancellation
+    without risking deadlocks).
+    """
+    await conn.execute(
+        text("SELECT id FROM professionals WHERE id = :professional_id FOR UPDATE"),
+        {"professional_id": professional_id},
+    )
 
 
 async def create_waitlist_entry(
@@ -28,62 +109,18 @@ async def create_waitlist_entry(
 
     try:
         async with engine.begin() as conn:
-            # Check if professional's schedule is cancelled and or blocked for this slot
-            blackout_res = await conn.execute(
-                text(
-                    """
-                    SELECT 1 FROM blackouts
-                    WHERE professional_id = :professional_id
-                      AND status = 'ACCEPTED'
-                      AND start_at <= :start_at
-                      AND end_at > :start_at
-                    LIMIT 1
-                    """
-                ),
-                {"professional_id": professional_id, "start_at": start_at},
+            await _lock_professional(conn, professional_id)
+            schedule_cancelled, active_appointments, slot_entries = await _fetch_slot_facts(
+                conn,
+                org_id=org_id,
+                professional_id=professional_id,
+                start_at=start_at,
+                for_update=False,
             )
-            schedule_cancelled = blackout_res.first() is not None
-
-            # Check existing appointments in this slot (ignoring CANCELLED)
-            appt_res = await conn.execute(
-                text(
-                    """
-                    SELECT customer_id FROM appointments
-                    WHERE organization_id = :org_id
-                      AND professional_id = :professional_id
-                      AND start_at = :start_at
-                      AND status != 'CANCELLED'
-                    """
-                ),
-                {
-                    "org_id": org_id,
-                    "professional_id": professional_id,
-                    "start_at": start_at,
-                },
-            )
-            active_appointments = appt_res.mappings().all()
             has_any_appointment = len(active_appointments) > 0
             customer_has_active_appointment = any(
                 row["customer_id"] == customer_id for row in active_appointments
             )
-
-            # Read all waitlist entries for this slot
-            entries_res = await conn.execute(
-                text(
-                    """
-                    SELECT * FROM waitlist_entries
-                    WHERE org_id = :org_id
-                      AND professional_id = :professional_id
-                      AND start_at = :start_at
-                    """
-                ),
-                {
-                    "org_id": org_id,
-                    "professional_id": professional_id,
-                    "start_at": start_at,
-                },
-            )
-            slot_entries = entries_res.mappings().all()
             customer_entries_in_slot = [
                 row for row in slot_entries if row["customer_id"] == customer_id
             ]
@@ -125,7 +162,6 @@ async def create_waitlist_entry(
                 new_entry_payload,
             )
 
-
             created_res = await conn.execute(
                 text(
                     """
@@ -155,6 +191,7 @@ async def create_waitlist_entry(
                 "Customer already has an active entry for this time slot.",
             ) from exc
         raise
+
 
 async def remove_waitlist_entry(
     *,
@@ -224,3 +261,67 @@ async def remove_waitlist_entry(
             {"id": entry_id},
         )
         return dict(updated_res.mappings().one())
+
+
+async def offer_next_eligible_for_slot(
+    *,
+    org_id: int,
+    professional_id: int,
+    start_at: datetime,
+    offer_minutes: int,
+    now: datetime,
+    conn: AsyncConnection,
+) -> dict | None:
+    """
+    Checks if a slot is free of active appointments/blackouts and offers it
+    to the next eligible IN_QUEUE entry inside the caller's transaction (`conn`),
+    locking slot rows with FOR UPDATE and guarding with rowcount.
+    """
+    await _lock_professional(conn, professional_id)
+    schedule_cancelled, active_appointments, slot_entries = await _fetch_slot_facts(
+        conn,
+        org_id=org_id,
+        professional_id=professional_id,
+        start_at=start_at,
+        for_update=True,
+    )
+
+    if schedule_cancelled or len(active_appointments) > 0:
+        return None
+
+    next_entry = select_next_eligible_entry(slot_entries, now)
+    if next_entry is None:
+        return None
+
+    offer_fields = build_waitlist_offer(
+        next_entry,
+        offer_minutes=offer_minutes,
+        now=now,
+    )
+
+    update_res = await conn.execute(
+        text(
+            """
+            UPDATE waitlist_entries
+            SET status = :status,
+                expires_at = :expires_at,
+                viewed_at = :viewed_at
+            WHERE id = :id
+              AND org_id = :org_id
+              AND status = 'IN_QUEUE'
+            """
+        ),
+        {
+            "id": next_entry["id"],
+            "org_id": org_id,
+            **offer_fields,
+        },
+    )
+    if update_res.rowcount == 0:
+        return None
+
+    updated_res = await conn.execute(
+        text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+        {"id": next_entry["id"], "org_id": org_id},
+    )
+    return dict(updated_res.mappings().one())

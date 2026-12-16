@@ -7,6 +7,7 @@ from app.api.v1.services.waitlist_rules import (
     WaitlistRuleError,
     build_new_waitlist_entry,
     build_waitlist_entry_removal,
+    build_waitlist_offer,
     resolve_offer_expiration,
     resolve_slot_status,
     select_next_eligible_entry,
@@ -680,6 +681,22 @@ def test_build_new_waitlist_entry_rejects_duplicate_active_entry(active_status):
     assert exc_info.value.code == "DUPLICATE_ACTIVE_ENTRY"
 
 
+def test_build_new_waitlist_entry_rejects_free_slot():
+    now = datetime(2026, 12, 15, 14, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        build_new_waitlist_entry(
+            org_id=1,
+            professional_id=10,
+            start_at=datetime(2026, 12, 20, 9, 0, 0),
+            customer_id=55,
+            slot_status=SlotState.FREE,
+            customer_has_active_appointment=False,
+            customer_entries_in_slot=[],
+            now=now,
+        )
+    assert exc_info.value.code == "SLOT_IS_FREE"
+
+
 @pytest.mark.parametrize("inactive_status", ["CLOSED", "CANCELLED", "CONFIRMED"])
 def test_build_new_waitlist_entry_allows_previous_inactive_entries(inactive_status):
     now = datetime(2026, 12, 15, 14, 0, 0)
@@ -690,7 +707,7 @@ def test_build_new_waitlist_entry_allows_previous_inactive_entries(inactive_stat
         professional_id=10,
         start_at=start_at,
         customer_id=55,
-        slot_status=SlotState.FREE,
+        slot_status=SlotState.CONFIRMED,
         customer_has_active_appointment=False,
         customer_entries_in_slot=[{"id": 1, "status": inactive_status}],
         now=now,
@@ -753,3 +770,31 @@ def test_build_waitlist_entry_removal_does_not_mutate_queue_position_fields():
     assert "joined_at" not in update_payload
     assert "attempts" not in update_payload
     assert "unseen_expirations" not in update_payload
+
+# ==========================================
+# Tests for 'build_waitlist_offer'
+# ==========================================
+
+def test_build_waitlist_offer_sets_offered_status_and_expiration():
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    entry = {
+        "id": 42,
+        "status": "IN_QUEUE",
+        "viewed_at": datetime(2026, 12, 15, 8, 0, 0),
+    }
+
+    offer_payload = build_waitlist_offer(entry, offer_minutes=13, now=now)
+
+    assert offer_payload == {
+        "status": "OFFERED",
+        "expires_at": now + timedelta(minutes=13),
+        "viewed_at": None,
+    }
+
+@pytest.mark.parametrize("invalid_status", ["OFFERED", "CONFIRMED", "CLOSED", "CANCELLED"])
+def test_build_waitlist_offer_rejects_non_in_queue_entry(invalid_status):
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        build_waitlist_offer({"id": 42, "status": invalid_status}, offer_minutes=13, now=now)
+
+    assert exc_info.value.code == "ENTRY_NOT_IN_QUEUE"
