@@ -700,11 +700,13 @@ async def confirm_waitlist_offer(
                 WHERE id = :id
                   AND org_id = :org_id
                   AND status = 'OFFERED'
+                  AND expires_at > :now
                 """
             ),
             {
                 "id": entry_id,
                 "org_id": org_id,
+                "now": current_time,
                 **confirm_fields,
             },
         )

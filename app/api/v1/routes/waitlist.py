@@ -4,7 +4,7 @@ Routes for managing waitlist entries.
 import logging
 from datetime import UTC
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.api.v1.middleware.rate_limiter import limiter
 from app.api.v1.schemas.schemas import WaitlistEntryCreate, WaitlistOfferConfirm
@@ -318,10 +318,11 @@ async def decline_waitlist_offer_route(
 
     return declined_entry
 
-@router.post("/waitlist/{id}/confirm", status_code=200)
+@router.post("/waitlist/{id}/confirm", status_code=201)
 @limiter.limit("30/minute")
 async def confirm_waitlist_offer_route(
     request: Request,
+    response: Response,
     id: int,
     payload: WaitlistOfferConfirm,
     operator: tuple[int, int] = Depends(require_waitlist_operator),
@@ -381,7 +382,9 @@ async def confirm_waitlist_offer_route(
     confirmed_entry = result["entry"]
     appointment = result["appointment"]
 
-    if not result["already_confirmed"]:
+    if result["already_confirmed"]:
+        response.status_code = 200
+    else:
         ip_address = get_ip_from_request(request)
 
         # Audit log for the created appointment

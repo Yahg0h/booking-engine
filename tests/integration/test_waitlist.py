@@ -1893,7 +1893,7 @@ async def test_confirm_waitlist_offer_creates_appointment_and_closes_other_entri
         json={"procedure_id": seeded_1["procedure_id"], "notes": "Confirmed via waitlist"},
         headers=staff_headers,
     )
-    assert confirm_resp.status_code == 200, confirm_resp.text
+    assert confirm_resp.status_code == 201, confirm_resp.text
     body = confirm_resp.json()
     assert body["entry"]["status"] == "CONFIRMED"
     assert body["entry"]["exit_reason"] == "CONFIRMED"
@@ -1971,7 +1971,7 @@ async def test_confirm_waitlist_offer_idempotent_retry_returns_200_and_422_if_ap
         json=payload,
         headers=data["owner_headers"],
     )
-    assert first_confirm.status_code == 200
+    assert first_confirm.status_code == 201
     created_appt_id = first_confirm.json()["appointment"]["id"]
 
     # Second confirm with active appointment returns 200 without creating duplicate
@@ -2096,3 +2096,128 @@ async def test_confirm_waitlist_offer_expired_booked_or_cancelled_slot_errors(cl
         entry_row = entry_status_q.mappings().one()
         assert entry_row["status"] == "OFFERED"
         assert entry_row["exit_reason"] is None
+
+@pytest.mark.asyncio
+async def test_concurrent_confirm_and_expiration_only_one_wins_consistently(client):
+    """
+    Race condition between offer confirmation and expiration at the exact boundary.
+    Exactly one operation must transition the row, leaving the database in a consistent state:
+    - Either Confirmation wins -> entry=CONFIRMED, 1 SCHEDULED appointment created;
+    - Or Expiration wins -> entry=IN_QUEUE/CANCELLED, 0 appointments created.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_naive = datetime(2026, 12, 29, 14, 0, 0)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    resp = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": "2026-12-29T14:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    entry_id = resp.json()["id"]
+
+    boundary_now = datetime(2026, 12, 29, 13, 30, 0)
+
+    # Free the slot and set OFFERED expiring right at boundary_now
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appt_id},
+        )
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = :exp, viewed_at = NULL, attempts = 0, unseen_expirations = 0
+                WHERE id = :id
+                """
+            ),
+            {"exp": boundary_now, "id": entry_id},
+        )
+
+    async def _run_expiration_step():
+        async with db_module.engine.begin() as conn:
+            await waitlist_service.lock_professional(conn, seeded["professional_id"])
+            res = await conn.execute(
+                text(
+                    """
+                    UPDATE waitlist_entries
+                    SET status = 'IN_QUEUE',
+                        unseen_expirations = 1,
+                        expires_at = NULL,
+                        joined_at = :now,
+                        next_offer_at = :next_offer
+                    WHERE id = :id
+                      AND status = 'OFFERED'
+                      AND expires_at <= :now
+                    """
+                ),
+                {
+                    "id": entry_id,
+                    "now": boundary_now,
+                    "next_offer": boundary_now + timedelta(minutes=2),
+                },
+            )
+            return res.rowcount
+
+    # Confirmation runs 1 second before boundary_now (still valid) while expiration runs at boundary_now
+    confirm_task = waitlist_service.confirm_waitlist_offer(
+        entry_id=entry_id,
+        org_id=data["org"]["id"],
+        procedure_id=seeded["procedure_id"],
+        duration_minutes=30,
+        now=boundary_now - timedelta(seconds=1),
+    )
+    expire_task = _run_expiration_step()
+
+    results = await asyncio.gather(confirm_task, expire_task, return_exceptions=True)
+    confirm_res, expire_rowcount = results
+
+    async with db_module.engine.connect() as conn:
+        entry_q = await conn.execute(
+            text("SELECT status FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_id},
+        )
+        final_status = entry_q.scalar()
+
+        appt_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM appointments
+                WHERE organization_id = :org_id
+                  AND customer_id = :cust_id
+                  AND start_at = :start_at
+                  AND status = 'SCHEDULED'
+                """
+            ),
+            {
+                "org_id": data["org"]["id"],
+                "cust_id": seeded["customer_id"],
+                "start_at": slot_naive,
+            },
+        )
+        appt_count = appt_q.scalar()
+
+    if isinstance(confirm_res, dict):
+        # Confirmation won: expiration affected 0 rows, entry is CONFIRMED, 1 appointment exists
+        assert expire_rowcount == 0
+        assert final_status == "CONFIRMED"
+        assert appt_count == 1
+    else:
+        # Expiration won: confirmation failed with WaitlistRuleError, entry is IN_QUEUE, 0 appointments exist
+        assert expire_rowcount == 1
+        assert final_status == "IN_QUEUE"
+        assert appt_count == 0
