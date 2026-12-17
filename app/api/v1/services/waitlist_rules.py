@@ -249,3 +249,48 @@ def build_waitlist_offer(
         "expires_at": now + timedelta(minutes=offer_minutes),
         "viewed_at": None,
     }
+
+def validate_offer_confirmation(
+    entry: dict[str, Any],
+    *,
+    schedule_cancelled: bool,
+    slot_has_active_appointment: bool,
+    now: datetime,
+) -> dict[str, Any]:
+    """
+    Pure rule that validates confirming an OFFERED waitlist entry.
+
+    Returns the update payload for the winning entry on success, or raises WaitlistRuleError:
+    - status != 'OFFERED' -> CONFIRM_ENTRY_NOT_OFFERED (HTTP 422)
+    - expires_at <= now -> CONFIRM_OFFER_EXPIRED (HTTP 422)
+    - schedule_cancelled -> SLOT_CANCELLED (HTTP 422)
+    - slot_has_active_appointment -> SLOT_ALREADY_BOOKED (HTTP 409)
+    """
+    if entry.get("status") != "OFFERED":
+        raise WaitlistRuleError(
+            "CONFIRM_ENTRY_NOT_OFFERED",
+            "This offer is no longer available for confirmation.",
+        )
+
+    expires_at = entry.get("expires_at")
+    if expires_at is not None and expires_at <= now:
+        raise WaitlistRuleError(
+            "CONFIRM_OFFER_EXPIRED",
+            "This offer has already expired.",
+        )
+
+    if schedule_cancelled:
+        raise WaitlistRuleError("SLOT_CANCELLED", "Appointment cancelled")
+
+    if slot_has_active_appointment:
+        raise WaitlistRuleError(
+            "SLOT_ALREADY_BOOKED",
+            "This time slot has already been taken by another appointment.",
+        )
+
+    return {
+        "status": "CONFIRMED",
+        "exit_reason": "CONFIRMED",
+        "expires_at": None,
+        "next_offer_at": None,
+    }

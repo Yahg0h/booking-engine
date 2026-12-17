@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -12,6 +12,7 @@ from app.api.v1.services.waitlist_rules import (
     resolve_offer_expiration,
     resolve_slot_status,
     select_next_eligible_entry,
+    validate_offer_confirmation,
 )
 from app.database import engine
 
@@ -529,3 +530,235 @@ async def decline_waitlist_offer(
         )
 
         return declined_entry, next_offered
+
+async def confirm_waitlist_offer(
+    *,
+    entry_id: int,
+    org_id: int,
+    procedure_id: int,
+    duration_minutes: int,
+    notes: str | None = None,
+    now: datetime | None = None,
+) -> dict | None:
+    """
+    Confirms an active OFFERED waitlist entry within a single atomic transaction:
+    1. Locks the professional row first to guarantee deadlock-free lock ordering.
+    2. Re-reads the waitlist entry with FOR UPDATE.
+    3. Idempotent retry: if already CONFIRMED and the corresponding appointment is still
+       active (status != 'CANCELLED'), returns the entry + appointment without duplicating.
+       If the appointment was later cancelled, raises CONFIRM_ENTRY_NOT_OFFERED (422).
+    4. Validates OFFERED state, non-expired, no accepted blackout, and no active appointment.
+    5. Inserts the new SCHEDULED appointment in the same connection, marks the entry CONFIRMED,
+       and closes all other active entries (IN_QUEUE or OFFERED) for the slot with SLOT_BOOKED.
+
+    Returns {"entry": dict, "appointment": dict, "already_confirmed": bool} or None (404).
+    """
+    current_time = now or datetime.now(UTC).replace(tzinfo=None)
+
+    async with engine.begin() as conn:
+        lookup_res = await conn.execute(
+            text(
+                """
+                SELECT professional_id FROM waitlist_entries
+                WHERE id = :id AND org_id = :org_id
+                """
+            ),
+            {"id": entry_id, "org_id": org_id},
+        )
+        lookup_row = lookup_res.mappings().one_or_none()
+        if lookup_row is None:
+            return None
+
+        professional_id = int(lookup_row["professional_id"])
+        await lock_professional(conn, professional_id)
+
+        entry_res = await conn.execute(
+            text(
+                """
+                SELECT * FROM waitlist_entries
+                WHERE id = :id AND org_id = :org_id
+                FOR UPDATE
+                """
+            ),
+            {"id": entry_id, "org_id": org_id},
+        )
+        entry_row = entry_res.mappings().one_or_none()
+        if entry_row is None:
+            return None
+
+        entry = dict(entry_row)
+
+        # Idempotent 200 retry path when entry is already CONFIRMED
+        if entry["status"] == "CONFIRMED":
+            existing_appt_res = await conn.execute(
+                text(
+                    """
+                    SELECT * FROM appointments
+                    WHERE organization_id = :org_id
+                      AND professional_id = :professional_id
+                      AND customer_id = :customer_id
+                      AND start_at = :start_at
+                      AND status != 'CANCELLED'
+                    ORDER BY id DESC LIMIT 1
+                    """
+                ),
+                {
+                    "org_id": org_id,
+                    "professional_id": professional_id,
+                    "customer_id": entry["customer_id"],
+                    "start_at": entry["start_at"],
+                },
+            )
+            existing_appt = existing_appt_res.mappings().one_or_none()
+            if existing_appt is None:
+                raise WaitlistRuleError(
+                    "CONFIRM_ENTRY_NOT_OFFERED",
+                    "The scheduling of this confirmation has been canceled.",
+                )
+            return {
+                "entry": entry,
+                "appointment": dict(existing_appt),
+                "already_confirmed": True,
+            }
+
+        # Check blackouts and active appointments for this slot
+        schedule_cancelled, active_appointments, _ = await _fetch_slot_facts(
+            conn,
+            org_id=org_id,
+            professional_id=professional_id,
+            start_at=entry["start_at"],
+            for_update=True,
+        )
+
+        confirm_fields = validate_offer_confirmation(
+            entry,
+            schedule_cancelled=schedule_cancelled,
+            slot_has_active_appointment=len(active_appointments) > 0,
+            now=current_time,
+        )
+
+        slot_start = entry["start_at"]
+        slot_end = slot_start + timedelta(minutes=duration_minutes)
+
+        # Insert the new SCHEDULED appointment in the same transaction
+        await conn.execute(
+            text(
+                """
+                INSERT INTO appointments (
+                    organization_id, customer_id, professional_id, procedure_id,
+                    start_at, end_at, status, notes
+                )
+                VALUES (
+                    :org_id, :customer_id, :professional_id, :procedure_id,
+                    :start_at, :end_at, 'SCHEDULED', :notes
+                )
+                """
+            ),
+            {
+                "org_id": org_id,
+                "customer_id": entry["customer_id"],
+                "professional_id": professional_id,
+                "procedure_id": procedure_id,
+                "start_at": slot_start,
+                "end_at": slot_end,
+                "notes": notes,
+            },
+        )
+
+        created_appt_res = await conn.execute(
+            text(
+                """
+                SELECT * FROM appointments
+                WHERE organization_id = :org_id
+                  AND customer_id = :customer_id
+                  AND professional_id = :professional_id
+                  AND procedure_id = :procedure_id
+                  AND start_at = :start_at
+                  AND status = 'SCHEDULED'
+                ORDER BY id DESC LIMIT 1
+                """
+            ),
+            {
+                "org_id": org_id,
+                "customer_id": entry["customer_id"],
+                "professional_id": professional_id,
+                "procedure_id": procedure_id,
+                "start_at": slot_start,
+            },
+        )
+        created_appointment = dict(created_appt_res.mappings().one())
+
+        # Mark winning waitlist entry as CONFIRMED
+        win_update_res = await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = :status,
+                    exit_reason = :exit_reason,
+                    expires_at = :expires_at,
+                    next_offer_at = :next_offer_at
+                WHERE id = :id
+                  AND org_id = :org_id
+                  AND status = 'OFFERED'
+                """
+            ),
+            {
+                "id": entry_id,
+                "org_id": org_id,
+                **confirm_fields,
+            },
+        )
+        if win_update_res.rowcount == 0:
+            raise WaitlistRuleError(
+                "CONFIRM_ENTRY_NOT_OFFERED",
+                "The offer is no longer active due to a concurrent update.",
+            )
+
+        # Close all other active entries (IN_QUEUE or OFFERED) for the same slot
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'CLOSED',
+                    exit_reason = 'SLOT_BOOKED',
+                    expires_at = NULL,
+                    next_offer_at = NULL
+                WHERE org_id = :org_id
+                  AND professional_id = :professional_id
+                  AND start_at = :start_at
+                  AND id != :id
+                  AND status IN ('IN_QUEUE', 'OFFERED')
+                """
+            ),
+            {
+                "org_id": org_id,
+                "professional_id": professional_id,
+                "start_at": slot_start,
+                "id": entry_id,
+            },
+        )
+
+        confirmed_res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+            {"id": entry_id, "org_id": org_id},
+        )
+        confirmed_entry = dict(confirmed_res.mappings().one())
+
+        return {
+            "entry": confirmed_entry,
+            "appointment": created_appointment,
+            "already_confirmed": False,
+        }
+
+async def get_waitlist_entry_by_id_and_org(
+    *,
+    entry_id: int,
+    org_id: int,
+) -> dict | None:
+    async with engine.connect() as conn:
+        res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+            {"id": entry_id, "org_id": org_id},
+        )
+        row = res.mappings().one_or_none()
+        return dict(row) if row is not None else None

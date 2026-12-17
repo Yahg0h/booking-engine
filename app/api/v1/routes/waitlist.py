@@ -7,16 +7,19 @@ from datetime import UTC
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.api.v1.middleware.rate_limiter import limiter
-from app.api.v1.schemas.schemas import WaitlistEntryCreate
+from app.api.v1.schemas.schemas import WaitlistEntryCreate, WaitlistOfferConfirm
 from app.api.v1.services.audit_service import get_ip_from_request, log_action
 from app.api.v1.services.auth_service import verify_user_token
 from app.api.v1.services.customer_service import search_customer_by_id
+from app.api.v1.services.procedure_service import search_procedure_by_id
 from app.api.v1.services.professional_service import search_professional_by_id
 from app.api.v1.services.user_service import search_user_by_id
 from app.api.v1.services.waitlist_rules import WaitlistRuleError
 from app.api.v1.services.waitlist_service import (
+    confirm_waitlist_offer,
     create_waitlist_entry,
     decline_waitlist_offer,
+    get_waitlist_entry_by_id_and_org,
     mark_waitlist_offer_opened,
     remove_waitlist_entry,
 )
@@ -35,6 +38,9 @@ WAITLIST_ERROR_STATUS_MAP: dict[str, int] = {
     "ENTRY_NOT_IN_QUEUE": 409,
     "ENTRY_NOT_OFFERED": 409,
     "OFFER_EXPIRED": 409,
+    "CONFIRM_ENTRY_NOT_OFFERED": 422,
+    "CONFIRM_OFFER_EXPIRED": 422,
+    "SLOT_ALREADY_BOOKED": 409,
 }
 
 
@@ -311,3 +317,116 @@ async def decline_waitlist_offer_route(
     )
 
     return declined_entry
+
+@router.post("/waitlist/{id}/confirm", status_code=200)
+@limiter.limit("30/minute")
+async def confirm_waitlist_offer_route(
+    request: Request,
+    id: int,
+    payload: WaitlistOfferConfirm,
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """
+    Confirms an active OFFERED waitlist entry, creating the appointment and
+    closing all other active entries for the slot in a single transaction.
+    """
+    user_id, org_id = operator
+
+    existing_entry = await get_waitlist_entry_by_id_and_org(entry_id=id, org_id=org_id)
+    if existing_entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Waitlist entry not found.",
+        )
+
+    procedure = await search_procedure_by_id(payload.procedure_id)
+    if not procedure:
+        raise HTTPException(
+            status_code=404,
+            detail="Procedure not found.",
+        )
+
+    if int(procedure["organization_id"]) != org_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Procedure does not belong to your organization.",
+        )
+
+    if not bool(procedure.get("is_active")):
+        raise HTTPException(
+            status_code=422,
+            detail="Procedure is inactive.",
+        )
+
+    try:
+        result = await confirm_waitlist_offer(
+            entry_id=id,
+            org_id=org_id,
+            procedure_id=payload.procedure_id,
+            duration_minutes=int(procedure["duration_minutes"]),
+            notes=payload.notes,
+        )
+    except WaitlistRuleError as exc:
+        status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
+        if status_code is None:
+            raise RuntimeError(f"Unmapped WaitlistRuleError code: {exc.code}") from exc
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Waitlist entry not found.",
+        )
+
+    confirmed_entry = result["entry"]
+    appointment = result["appointment"]
+
+    if not result["already_confirmed"]:
+        ip_address = get_ip_from_request(request)
+
+        # Audit log for the created appointment
+        await log_action(
+            organization_id=org_id,
+            actor_user_id=user_id,
+            action="CREATE",
+            entity_type="APPOINTMENT",
+            entity_id=appointment["id"],
+            old_values=None,
+            new_values={
+                "organization_id": org_id,
+                "customer_id": appointment["customer_id"],
+                "professional_id": appointment["professional_id"],
+                "procedure_id": appointment["procedure_id"],
+                "start_at": appointment["start_at"].isoformat(),
+                "status": appointment["status"],
+            },
+            metadata={"source": "api", "trigger": "waitlist_confirmed", "version": API_VERSION},
+            ip_address=ip_address,
+        )
+
+        # Audit log for the confirmed waitlist entry
+        await log_action(
+            organization_id=org_id,
+            actor_user_id=user_id,
+            action="CONFIRM",
+            entity_type="WAITLIST_ENTRY",
+            entity_id=id,
+            old_values={"status": "OFFERED"},
+            new_values={
+                "status": confirmed_entry["status"],
+                "appointment_id": appointment["id"],
+            },
+            metadata={"source": "api", "version": API_VERSION},
+            ip_address=ip_address,
+        )
+
+        logger.info(
+            f"Waitlist offer confirmed: waitlist_entry_id={id}, "
+            f"appointment_id={appointment['id']}, "
+            f"org_id={org_id}"
+        )
+
+    return {
+        "entry": confirmed_entry,
+        "appointment": appointment,
+    }

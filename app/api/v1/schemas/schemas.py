@@ -515,3 +515,7 @@ class WaitlistEntryCreate(BaseModel):
         if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
             raise ValueError("start_at must include an explicit timezone offset (e.g. Z or +00:00).")
         return value
+
+class WaitlistOfferConfirm(BaseModel):
+    procedure_id: int
+    notes: str | None = None

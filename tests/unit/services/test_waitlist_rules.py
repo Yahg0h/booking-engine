@@ -11,6 +11,7 @@ from app.api.v1.services.waitlist_rules import (
     resolve_offer_expiration,
     resolve_slot_status,
     select_next_eligible_entry,
+    validate_offer_confirmation,
 )
 
 # ==========================================
@@ -798,3 +799,95 @@ def test_build_waitlist_offer_rejects_non_in_queue_entry(invalid_status):
         build_waitlist_offer({"id": 42, "status": invalid_status}, offer_minutes=13, now=now)
 
     assert exc_info.value.code == "ENTRY_NOT_IN_QUEUE"
+
+# ==========================================
+# Tests for 'validate_offer_confirmation'
+# ==========================================
+
+def test_validate_offer_confirmation_success():
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    entry = {"id": 1, "status": "OFFERED", "expires_at": now + timedelta(minutes=10)}
+
+    res = validate_offer_confirmation(
+        entry,
+        schedule_cancelled=False,
+        slot_has_active_appointment=False,
+        now=now,
+    )
+    assert res == {
+      "status": "CONFIRMED",
+      "exit_reason": "CONFIRMED",
+      "expires_at": None,
+      "next_offer_at": None,
+    }
+
+@pytest.mark.parametrize("invalid_status", ["IN_QUEUE", "CANCELLED", "CLOSED"])
+def test_validate_offer_confirmation_non_offered_raises_422(invalid_status):
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        validate_offer_confirmation(
+            {"id": 1, "status": invalid_status, "expires_at": now + timedelta(minutes=10)},
+            schedule_cancelled=False,
+            slot_has_active_appointment=False,
+            now=now,
+        )
+    assert exc_info.value.code == "CONFIRM_ENTRY_NOT_OFFERED"
+
+def test_validate_offer_confirmation_expired_raises_422():
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        validate_offer_confirmation(
+            {"id": 1, "status": "OFFERED", "expires_at": now},
+            schedule_cancelled=False,
+            slot_has_active_appointment=False,
+            now=now,
+        )
+    assert exc_info.value.code == "CONFIRM_OFFER_EXPIRED"
+
+def test_validate_offer_confirmation_cancelled_schedule_raises_422():
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        validate_offer_confirmation(
+            {"id": 1, "status": "OFFERED", "expires_at": now + timedelta(minutes=10)},
+            schedule_cancelled=True,
+            slot_has_active_appointment=False,
+            now=now,
+        )
+    assert exc_info.value.code == "SLOT_CANCELLED"
+
+def test_validate_offer_confirmation_slot_already_booked_raises_409():
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        validate_offer_confirmation(
+            {"id": 1, "status": "OFFERED", "expires_at": now + timedelta(minutes=10)},
+            schedule_cancelled=False,
+            slot_has_active_appointment=True,
+            now=now,
+        )
+    assert exc_info.value.code == "SLOT_ALREADY_BOOKED"
+
+@pytest.mark.parametrize(
+    ("status", "is_expired", "schedule_cancelled", "has_appointment", "expected_code"),
+    [
+        # non-OFFERED wins over expired, cancelled schedule, and active appointment
+        ("IN_QUEUE", True, True, True, "CONFIRM_ENTRY_NOT_OFFERED"),
+        # expired OFFERED wins over cancelled schedule and active appointment
+        ("OFFERED", True, True, True, "CONFIRM_OFFER_EXPIRED"),
+        # valid OFFERED + cancelled schedule wins over active appointment (422 beats 409)
+        ("OFFERED", False, True, True, "SLOT_CANCELLED"),
+    ],
+)
+def test_validate_offer_confirmation_precedence_overlaps(
+    status, is_expired, schedule_cancelled, has_appointment, expected_code
+):
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    expires_at = now - timedelta(minutes=1) if is_expired else now + timedelta(minutes=10)
+
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        validate_offer_confirmation(
+            {"id": 1, "status": status, "expires_at": expires_at},
+            schedule_cancelled=schedule_cancelled,
+            slot_has_active_appointment=has_appointment,
+            now=now,
+        )
+    assert exc_info.value.code == expected_code

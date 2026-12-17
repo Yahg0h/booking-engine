@@ -1830,3 +1830,269 @@ async def test_decline_waitlist_offer_wrong_org_returns_404_and_root_returns_403
         headers=root_headers,
     )
     assert root_resp.status_code == 403
+
+@pytest.mark.asyncio
+async def test_confirm_waitlist_offer_creates_appointment_and_closes_other_entries(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    staff = await api_create_staff(client, data["owner_headers"], data["org"]["id"])
+    staff_headers = await api_login_headers(client, staff["email"], staff["password"])
+
+    seeded_1 = await _seed_waitlist_fixtures(data["org"]["id"])
+    seeded_2 = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_naive = datetime(2026, 12, 29, 10, 0, 0)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    resp_1 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_1["professional_id"],
+            "customer_id": seeded_1["customer_id"],
+            "start_at": "2026-12-29T10:00:00Z",
+        },
+        headers=staff_headers,
+    )
+    resp_2 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_1["professional_id"],
+            "customer_id": seeded_2["customer_id"],
+            "start_at": "2026-12-29T10:00:00Z",
+        },
+        headers=staff_headers,
+    )
+    entry_1_id = resp_1.json()["id"]
+    entry_2_id = resp_2.json()["id"]
+
+    # Free the slot and set entry_1 as OFFERED
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appt_id},
+        )
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00'
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_1_id},
+        )
+
+    confirm_resp = await client.post(
+        f"/v1/waitlist/{entry_1_id}/confirm",
+        json={"procedure_id": seeded_1["procedure_id"], "notes": "Confirmed via waitlist"},
+        headers=staff_headers,
+    )
+    assert confirm_resp.status_code == 200, confirm_resp.text
+    body = confirm_resp.json()
+    assert body["entry"]["status"] == "CONFIRMED"
+    assert body["entry"]["exit_reason"] == "CONFIRMED"
+    assert body["entry"]["expires_at"] is None
+    assert body["appointment"]["status"] == "SCHEDULED"
+    assert body["appointment"]["customer_id"] == seeded_1["customer_id"]
+
+    # Verify entry_2 was closed with SLOT_BOOKED and audit logs exist
+    async with db_module.engine.connect() as conn:
+        e2_q = await conn.execute(
+            text("SELECT status, exit_reason FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_2_id},
+        )
+        e2_row = e2_q.mappings().one()
+
+        audit_q = await conn.execute(
+            text(
+                """
+                SELECT action FROM audit_logs
+                WHERE entity_type = 'WAITLIST_ENTRY' AND entity_id = :id AND action = 'CONFIRM'
+                """
+            ),
+            {"id": entry_1_id},
+        )
+        assert audit_q.first() is not None
+
+    assert e2_row["status"] == "CLOSED"
+    assert e2_row["exit_reason"] == "SLOT_BOOKED"
+
+@pytest.mark.asyncio
+async def test_confirm_waitlist_offer_idempotent_retry_returns_200_and_422_if_appointment_cancelled(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_naive = datetime(2026, 12, 29, 11, 0, 0)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    resp = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": "2026-12-29T11:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    entry_id = resp.json()["id"]
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appt_id},
+        )
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00'
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_id},
+        )
+
+    payload = {"procedure_id": seeded["procedure_id"]}
+    first_confirm = await client.post(
+        f"/v1/waitlist/{entry_id}/confirm",
+        json=payload,
+        headers=data["owner_headers"],
+    )
+    assert first_confirm.status_code == 200
+    created_appt_id = first_confirm.json()["appointment"]["id"]
+
+    # Second confirm with active appointment returns 200 without creating duplicate
+    second_confirm = await client.post(
+        f"/v1/waitlist/{entry_id}/confirm",
+        json=payload,
+        headers=data["owner_headers"],
+    )
+    assert second_confirm.status_code == 200
+    assert second_confirm.json()["appointment"]["id"] == created_appt_id
+
+    # Cancel the appointment -> retry confirm must now fail with 422
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": created_appt_id},
+        )
+
+    third_confirm = await client.post(
+        f"/v1/waitlist/{entry_id}/confirm",
+        json=payload,
+        headers=data["owner_headers"],
+    )
+    assert third_confirm.status_code == 422
+
+@pytest.mark.asyncio
+async def test_confirm_waitlist_offer_expired_booked_or_cancelled_slot_errors(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    seeded = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    slot_naive = datetime(2026, 12, 29, 12, 0, 0)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=data["org"]["id"],
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    resp = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": "2026-12-29T12:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    entry_id = resp.json()["id"]
+    payload = {"procedure_id": seeded["procedure_id"]}
+
+    # Expired offer -> 422
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2020-01-01 00:00:00'
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_id},
+        )
+    exp_resp = await client.post(f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"])
+    assert exp_resp.status_code == 422
+
+    # Valid offer, but slot already booked by another appointment -> 409
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00'
+                WHERE id = :id
+                """
+            ),
+            {"id": entry_id},
+        )
+    booked_resp = await client.post(f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"])
+    assert booked_resp.status_code == 409
+
+    # Free appointment, add blackout -> 422 "Appointment cancelled"
+    async with db_module.engine.begin() as conn:
+        await conn.execute(text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"), {"id": appt_id})
+        await conn.execute(
+            text(
+                """
+                INSERT INTO blackouts (professional_id, start_at, end_at, reason, status)
+                VALUES (:prof_id, '2026-12-29 08:00:00', '2026-12-29 18:00:00', 'Cancelled', 'ACCEPTED')
+                """
+            ),
+            {"prof_id": seeded["professional_id"]},
+        )
+    cancelled_resp = await client.post(f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"])
+    assert cancelled_resp.status_code == 422
+    assert cancelled_resp.json()["detail"] == "Appointment cancelled"
+
+    # Confirm no appointment was created for the waitlist customer and entry remains OFFERED
+    async with db_module.engine.connect() as conn:
+        appt_count_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM appointments
+                WHERE organization_id = :org_id
+                  AND customer_id = :cust_id
+                  AND start_at = :start_at
+                """
+            ),
+            {
+                "org_id": data["org"]["id"],
+                "cust_id": seeded["customer_id"],
+                "start_at": slot_naive,
+            },
+        )
+        assert appt_count_q.scalar() == 0
+
+        entry_status_q = await conn.execute(
+            text("SELECT status, exit_reason FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_id},
+        )
+        entry_row = entry_status_q.mappings().one()
+        assert entry_row["status"] == "OFFERED"
+        assert entry_row["exit_reason"] is None
