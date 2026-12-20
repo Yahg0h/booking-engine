@@ -2221,3 +2221,188 @@ async def test_concurrent_confirm_and_expiration_only_one_wins_consistently(clie
         assert expire_rowcount == 1
         assert final_status == "IN_QUEUE"
         assert appt_count == 0
+
+@pytest.mark.asyncio
+async def test_expire_overdue_offers_handles_viewed_unviewed_active_and_idempotency(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+
+    seeded_viewed = await _seed_waitlist_fixtures(data["org"]["id"])
+    seeded_unviewed = await _seed_waitlist_fixtures(data["org"]["id"])
+    seeded_active = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    now = datetime(2026, 12, 30, 10, 0, 0)
+    slot_1 = datetime(2026, 12, 30, 14, 0, 0)
+    slot_2 = datetime(2026, 12, 30, 15, 0, 0)
+    slot_3 = datetime(2026, 12, 30, 16, 0, 0)
+
+    # Seed 3 OFFERED entries directly:
+    # 1) Viewed and expired (expires_at == now) -> attempts=1, IN_QUEUE with cooldown
+    # 2) Unviewed and expired (expires_at < now) -> unseen_expirations=1, IN_QUEUE with cooldown
+    # 3) Still active (expires_at > now) -> untouched (remains OFFERED)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("DELETE FROM waitlist_entries WHERE status = 'OFFERED' AND expires_at <= :now"),
+            {"now": now},
+        )
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status,
+                    joined_at, expires_at, viewed_at, attempts, unseen_expirations
+                )
+                VALUES
+                    (:org_id, :prof_1, :slot_1, :cust_1, 'OFFERED', :joined, :now, :viewed, 0, 0),
+                    (:org_id, :prof_2, :slot_2, :cust_2, 'OFFERED', :joined, :past, NULL, 0, 0),
+                    (:org_id, :prof_3, :slot_3, :cust_3, 'OFFERED', :joined, :future, NULL, 0, 0)
+                """
+            ),
+            {
+                "org_id": data["org"]["id"],
+                "prof_1": seeded_viewed["professional_id"],
+                "cust_1": seeded_viewed["customer_id"],
+                "slot_1": slot_1,
+                "prof_2": seeded_unviewed["professional_id"],
+                "cust_2": seeded_unviewed["customer_id"],
+                "slot_2": slot_2,
+                "prof_3": seeded_active["professional_id"],
+                "cust_3": seeded_active["customer_id"],
+                "slot_3": slot_3,
+                "joined": now - timedelta(hours=1),
+                "now": now,
+                "viewed": now - timedelta(minutes=5),
+                "past": now - timedelta(minutes=2),
+                "future": now + timedelta(minutes=5),
+            },
+        )
+
+    # First run processes the 2 expired entries and leaves the active one untouched
+    first_summary = await waitlist_service.expire_overdue_offers(
+        now=now,
+        db_engine=db_module.engine,
+    )
+    assert first_summary == {"processed": 2, "offers_sent": 0, "errors": 0}
+
+    # Second run immediately after must be a no-op (Idempotency)
+    second_summary = await waitlist_service.expire_overdue_offers(
+        now=now,
+        db_engine=db_module.engine,
+    )
+    assert second_summary == {"processed": 0, "offers_sent": 0, "errors": 0}
+
+    async with db_module.engine.connect() as conn:
+        rows_q = await conn.execute(
+            text(
+                """
+                SELECT customer_id, status, attempts, unseen_expirations, expires_at, next_offer_at
+                FROM waitlist_entries
+                WHERE org_id = :org_id
+                ORDER BY id ASC
+                """
+            ),
+            {"org_id": data["org"]["id"]},
+        )
+        rows = {r["customer_id"]: dict(r) for r in rows_q.mappings().all()}
+
+        audit_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM audit_logs
+                WHERE organization_id = :org_id
+                  AND action = 'EXPIRE'
+                  AND actor_user_id IS NULL
+                  AND ip_address IS NULL
+                """
+            ),
+            {"org_id": data["org"]["id"]},
+        )
+        expire_audit_count = audit_q.scalar()
+
+    r1 = rows[seeded_viewed["customer_id"]]
+    assert r1["status"] == "IN_QUEUE"
+    assert r1["attempts"] == 1
+    assert r1["unseen_expirations"] == 0
+    assert r1["expires_at"] is None
+    assert r1["next_offer_at"] is not None
+
+    r2 = rows[seeded_unviewed["customer_id"]]
+    assert r2["status"] == "IN_QUEUE"
+    assert r2["attempts"] == 0
+    assert r2["unseen_expirations"] == 1
+    assert r2["expires_at"] is None
+    assert r2["next_offer_at"] is not None
+
+    r3 = rows[seeded_active["customer_id"]]
+    assert r3["status"] == "OFFERED"
+    assert r3["attempts"] == 0
+    assert r3["unseen_expirations"] == 0
+
+    assert expire_audit_count == 2
+
+@pytest.mark.asyncio
+async def test_expire_overdue_offers_chains_offer_to_next_eligible_customer(client):
+    """When an offer expires, the next eligible IN_QUEUE customer immediately gets OFFERED."""
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+
+    seeded_1 = await _seed_waitlist_fixtures(data["org"]["id"])
+    seeded_2 = await _seed_waitlist_fixtures(data["org"]["id"])
+
+    now = datetime(2026, 12, 30, 11, 0, 0)
+    slot = datetime(2026, 12, 30, 17, 0, 0)
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("DELETE FROM waitlist_entries WHERE status = 'OFFERED' AND expires_at <= :now"),
+            {"now": now},
+        )
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status,
+                    joined_at, expires_at, viewed_at, attempts, unseen_expirations
+                )
+                VALUES
+                    (:org_id, :prof_id, :slot, :cust_1, 'OFFERED', :joined_1, :past, NULL, 0, 0),
+                    (:org_id, :prof_id, :slot, :cust_2, 'IN_QUEUE', :joined_2, NULL, NULL, 0, 0)
+                """
+            ),
+            {
+                "org_id": data["org"]["id"],
+                "prof_id": seeded_1["professional_id"],
+                "slot": slot,
+                "cust_1": seeded_1["customer_id"],
+                "joined_1": now - timedelta(hours=2),
+                "past": now - timedelta(minutes=1),
+                "cust_2": seeded_2["customer_id"],
+                "joined_2": now - timedelta(hours=1),
+            },
+        )
+
+    summary = await waitlist_service.expire_overdue_offers(
+        now=now,
+        db_engine=db_module.engine,
+    )
+    assert summary == {"processed": 1, "offers_sent": 1, "errors": 0}
+
+    async with db_module.engine.connect() as conn:
+        rows_q = await conn.execute(
+            text(
+                """
+                SELECT customer_id, status, expires_at, unseen_expirations
+                FROM waitlist_entries
+                WHERE org_id = :org_id
+                """
+            ),
+            {"org_id": data["org"]["id"]},
+        )
+        rows = {r["customer_id"]: dict(r) for r in rows_q.mappings().all()}
+
+    assert rows[seeded_1["customer_id"]]["status"] == "IN_QUEUE"
+    assert rows[seeded_1["customer_id"]]["unseen_expirations"] == 1
+    assert rows[seeded_2["customer_id"]]["status"] == "OFFERED"
+    assert rows[seeded_2["customer_id"]]["expires_at"] is not None

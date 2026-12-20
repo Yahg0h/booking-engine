@@ -5,6 +5,7 @@ All services related to audit logs used across all Booking Engine routes.
 import json
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.database import engine
 
@@ -158,3 +159,46 @@ def sanitize_audit_values(data: dict | None) -> dict | None:
     sanitized = data.copy()
     sanitized.pop("password_hash", None)
     return sanitized
+
+async def log_action_with_conn(
+    conn: AsyncConnection,
+    *,
+    organization_id: int | None,
+    actor_user_id: int | None,
+    action: str,
+    entity_type: str,
+    entity_id: int | None = None,
+    old_values: dict | None = None,
+    new_values: dict | None = None,
+    metadata: dict | None = None,
+    ip_address: str | None = None,
+) -> None:
+    """
+    Inserts an audit_logs entry inside an existing database transaction (`conn`).
+    Used by background workers where audit logs must commit or roll back atomically
+    alongside domain mutations.
+    """
+    insert_query = """
+    INSERT INTO audit_logs (
+        organization_id, actor_user_id, action, entity_type, entity_id,
+        old_values, new_values, metadata, ip_address
+    )
+    VALUES (
+        :organization_id, :actor_user_id, :action, :entity_type, :entity_id,
+        :old_values, :new_values, :metadata, :ip_address
+    )
+    """
+    await conn.execute(
+        text(insert_query),
+        {
+            "organization_id": organization_id,
+            "actor_user_id": actor_user_id,
+            "action": action,
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "old_values": json.dumps(old_values, default=str) if old_values is not None else None,
+            "new_values": json.dumps(new_values, default=str) if new_values is not None else None,
+            "metadata": json.dumps(metadata, default=str) if metadata is not None else None,
+            "ip_address": ip_address,
+        },
+    )

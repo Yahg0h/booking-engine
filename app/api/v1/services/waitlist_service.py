@@ -1,9 +1,11 @@
+import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.api.v1.services.audit_service import log_action_with_conn
 from app.api.v1.services.waitlist_rules import (
     WaitlistRuleError,
     build_new_waitlist_entry,
@@ -16,6 +18,7 @@ from app.api.v1.services.waitlist_rules import (
 )
 from app.database import engine
 
+logger = logging.getLogger(__name__)
 
 async def _fetch_slot_facts(
     conn: AsyncConnection,
@@ -764,3 +767,189 @@ async def get_waitlist_entry_by_id_and_org(
         )
         row = res.mappings().one_or_none()
         return dict(row) if row is not None else None
+
+async def expire_overdue_offers(
+    now: datetime | None = None,
+    *,
+    db_engine: AsyncEngine | None = None,
+) -> dict[str, int]:
+    """
+    Processes all OFFERED waitlist entries with expires_at <= now.
+
+    Each candidate entry is processed in its own isolated transaction:
+    1. Locks the parent professional row first (`lock_professional`) to prevent deadlocks.
+    2. Re-reads the waitlist entry with `FOR UPDATE` and verifies it is still OFFERED
+       with `expires_at <= current_time` (ensuring idempotency).
+    3. Applies pure rule `resolve_offer_expiration(..., was_viewed=entry['viewed_at'] is not None)`.
+    4. Updates the row conditionally and writes system audit log (`actor_user_id=None`) in `conn`.
+    5. Calls `offer_next_eligible_for_slot(..., conn=conn)` in the same transaction so the
+       next eligible customer immediately receives the offer without leaving the slot open.
+    """
+    target_engine = db_engine or engine
+    current_time = now or datetime.now(UTC).replace(tzinfo=None)
+
+    async with target_engine.connect() as conn:
+        candidates_res = await conn.execute(
+            text(
+                """
+                SELECT id, professional_id FROM waitlist_entries
+                WHERE status = 'OFFERED'
+                  AND expires_at <= :now
+                ORDER BY expires_at ASC, id ASC
+                """
+            ),
+            {"now": current_time},
+        )
+        candidates = [dict(row) for row in candidates_res.mappings().all()]
+
+    processed_count = 0
+    offers_sent_count = 0
+    errors_count = 0
+
+    for candidate in candidates:
+        entry_id = int(candidate["id"])
+        professional_id = int(candidate["professional_id"])
+
+        try:
+            async with target_engine.begin() as conn:
+                await lock_professional(conn, professional_id)
+
+                entry_res = await conn.execute(
+                    text(
+                        """
+                        SELECT * FROM waitlist_entries
+                        WHERE id = :id
+                        FOR UPDATE
+                        """
+                    ),
+                    {"id": entry_id},
+                )
+                entry_row = entry_res.mappings().one_or_none()
+                if entry_row is None:
+                    continue
+
+                entry = dict(entry_row)
+
+                # Idempotency re-check: skip if already transitioned or not yet expired
+                if (
+                    entry["status"] != "OFFERED"
+                    or entry["expires_at"] is None
+                    or entry["expires_at"] > current_time
+                ):
+                    continue
+
+                org_id = int(entry["org_id"])
+
+                settings_res = await conn.execute(
+                    text(
+                        """
+                        SELECT waitlist_max_attempts, waitlist_offer_minutes, waitlist_cooldown_minutes
+                        FROM organization_settings
+                        WHERE organization_id = :org_id
+                        """
+                    ),
+                    {"org_id": org_id},
+                )
+                org_settings = settings_res.mappings().one()
+
+                was_viewed = entry["viewed_at"] is not None
+                resolution = resolve_offer_expiration(
+                    entry,
+                    was_viewed=was_viewed,
+                    max_attempts=int(org_settings["waitlist_max_attempts"]),
+                    cooldown_minutes=int(org_settings["waitlist_cooldown_minutes"]),
+                    now=current_time,
+                )
+
+                update_res = await conn.execute(
+                    text(
+                        """
+                        UPDATE waitlist_entries
+                        SET status = :status,
+                            attempts = :attempts,
+                            unseen_expirations = :unseen_expirations,
+                            exit_reason = :exit_reason,
+                            joined_at = :joined_at,
+                            expires_at = :expires_at,
+                            next_offer_at = :next_offer_at,
+                            viewed_at = :viewed_at
+                        WHERE id = :id
+                          AND status = 'OFFERED'
+                          AND expires_at <= :now
+                        """
+                    ),
+                    {
+                        "id": entry_id,
+                        "now": current_time,
+                        **resolution,
+                    },
+                )
+                if update_res.rowcount == 0:
+                    continue
+
+                await log_action_with_conn(
+                    conn,
+                    organization_id=org_id,
+                    actor_user_id=None,
+                    action="EXPIRE",
+                    entity_type="WAITLIST_ENTRY",
+                    entity_id=entry_id,
+                    old_values={"status": "OFFERED", "viewed_at": entry["viewed_at"]},
+                    new_values={
+                        "status": resolution["status"],
+                        "attempts": resolution["attempts"],
+                        "unseen_expirations": resolution["unseen_expirations"],
+                        "exit_reason": resolution["exit_reason"],
+                    },
+                    metadata={"source": "system", "task": "expire_overdue_offers"},
+                    ip_address=None,
+                )
+
+                processed_count += 1
+
+                # Chain offer to the next eligible customer in the same transaction (Item 7.2)
+                next_offered = await offer_next_eligible_for_slot(
+                    org_id=org_id,
+                    professional_id=professional_id,
+                    start_at=entry["start_at"],
+                    offer_minutes=int(org_settings["waitlist_offer_minutes"]),
+                    now=current_time,
+                    conn=conn,
+                )
+
+                if next_offered is not None:
+                    offers_sent_count += 1
+                    await log_action_with_conn(
+                        conn,
+                        organization_id=org_id,
+                        actor_user_id=None,
+                        action="OFFER",
+                        entity_type="WAITLIST_ENTRY",
+                        entity_id=next_offered["id"],
+                        old_values={"status": "IN_QUEUE"},
+                        new_values={
+                            "status": next_offered["status"],
+                            "expires_at": next_offered["expires_at"].isoformat(),
+                        },
+                        metadata={
+                            "source": "system",
+                            "task": "expire_overdue_offers",
+                            "trigger": "offer_expired",
+                            "expired_entry_id": entry_id,
+                        },
+                        ip_address=None,
+                    )
+
+        except Exception:
+            errors_count += 1
+            logger.exception(
+                "Failed to process expired waitlist offer entry_id=%s, professional_id=%s",
+                entry_id,
+                professional_id,
+            )
+
+    return {
+        "processed": processed_count,
+        "offers_sent": offers_sent_count,
+        "errors": errors_count,
+    }
