@@ -266,6 +266,12 @@ def validate_offer_confirmation(
     - schedule_cancelled -> SLOT_CANCELLED (HTTP 422)
     - slot_has_active_appointment -> SLOT_ALREADY_BOOKED (HTTP 409)
     """
+    if (
+        entry.get("status") == "CANCELLED"
+        and entry.get("exit_reason") == "SCHEDULE_CANCELLED"
+    ):
+        raise WaitlistRuleError("SLOT_CANCELLED", "Appointment cancelled.")
+
     if entry.get("status") != "OFFERED":
         raise WaitlistRuleError(
             "CONFIRM_ENTRY_NOT_OFFERED",
@@ -280,12 +286,12 @@ def validate_offer_confirmation(
         )
 
     if schedule_cancelled:
-        raise WaitlistRuleError("SLOT_CANCELLED", "Appointment cancelled")
+        raise WaitlistRuleError("SLOT_CANCELLED", "Appointment cancelled.")
 
     if slot_has_active_appointment:
         raise WaitlistRuleError(
             "SLOT_ALREADY_BOOKED",
-            "This time slot has already been taken by another appointment.",
+            "This time slot has already been filled by another appointment.",
         )
 
     return {

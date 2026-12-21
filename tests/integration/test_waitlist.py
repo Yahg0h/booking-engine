@@ -2068,7 +2068,7 @@ async def test_confirm_waitlist_offer_expired_booked_or_cancelled_slot_errors(cl
         )
     cancelled_resp = await client.post(f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"])
     assert cancelled_resp.status_code == 422
-    assert cancelled_resp.json()["detail"] == "Appointment cancelled"
+    assert cancelled_resp.json()["detail"] == "Appointment cancelled."
 
     # Confirm no appointment was created for the waitlist customer and entry remains OFFERED
     async with db_module.engine.connect() as conn:
@@ -2406,3 +2406,406 @@ async def test_expire_overdue_offers_chains_offer_to_next_eligible_customer(clie
     assert rows[seeded_1["customer_id"]]["unseen_expirations"] == 1
     assert rows[seeded_2["customer_id"]]["status"] == "OFFERED"
     assert rows[seeded_2["customer_id"]]["expires_at"] is not None
+
+@pytest.mark.asyncio
+async def test_blackout_approval_cancels_overlapping_active_entries_and_confirm_returns_422(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    # Create professional linked to owner so owner can request blackout
+    prof_resp = await client.post(
+        "/v1/professionals",
+        json={
+            "organization_id": org_id,
+            "user_id": data["owner"]["id"],
+            "name": unique_name("ProBlackout"),
+            "buffer_time_minutes": 0,
+            "is_active": True,
+        },
+        headers=data["owner_headers"],
+    )
+    assert prof_resp.status_code == 201
+    prof_id = int(prof_resp.json()["message"].split("PfID = ")[1].split(",")[0])
+
+    # Seed procedure and 6 customers
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO procedures (organization_id, name, duration_minutes, price, is_active)
+                VALUES (:org_id, :name, 30, 100.00, TRUE)
+                """
+            ),
+            {"org_id": org_id, "name": unique_name("Proc")},
+        )
+        proc_q = await conn.execute(
+            text("SELECT id FROM procedures WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": org_id},
+        )
+        procedure_id = proc_q.scalar()
+
+        customer_ids = []
+        for idx in range(6):
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO customers (organization_id, name, email, phone, is_active)
+                    VALUES (:org_id, :name, :email, '11999990000', TRUE)
+                    """
+                ),
+                {"org_id": org_id, "name": unique_name(f"Cust{idx}"), "email": unique_email()},
+            )
+            cq = await conn.execute(
+                text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+                {"org_id": org_id},
+            )
+            customer_ids.append(cq.scalar())
+
+    base_day = (datetime.now(timezone.utc) + timedelta(days=10)).replace(
+        hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+    )
+    slot_in_1 = base_day + timedelta(hours=9)   # inside [09:00, 12:00)
+    slot_in_2 = base_day + timedelta(hours=10)  # inside [09:00, 12:00)
+    slot_in_3 = base_day + timedelta(hours=11)  # inside [09:00, 12:00)
+    slot_out = base_day + timedelta(hours=12)   # boundary end (outside half-open [start, end))
+
+    # Seed entries in multiple states inside and outside window:
+    # IN_QUEUE eligible inside window -> becomes CANCELLED / SCHEDULE_CANCELLED
+    # IN_QUEUE in cooldown inside window -> becomes CANCELLED / SCHEDULE_CANCELLED
+    # OFFERED inside window -> becomes CANCELLED / SCHEDULE_CANCELLED
+    # CLOSED inside window -> stays CLOSED
+    # CANCELLED (REMOVED_BY_ORGANIZATION) inside window -> keeps original exit_reason
+    # IN_QUEUE outside window (12:00) -> stays IN_QUEUE
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status,
+                    joined_at, expires_at, next_offer_at, exit_reason
+                )
+                VALUES
+                    (:org_id, :prof_id, :s1, :c0, 'IN_QUEUE', :joined, NULL, NULL, NULL),
+                    (:org_id, :prof_id, :s1, :c1, 'IN_QUEUE', :joined, NULL, :cooldown, NULL),
+                    (:org_id, :prof_id, :s2, :c2, 'OFFERED', :joined, :expires, NULL, NULL),
+                    (:org_id, :prof_id, :s3, :c3, 'CLOSED', :joined, NULL, NULL, 'SLOT_BOOKED'),
+                    (:org_id, :prof_id, :s3, :c4, 'CANCELLED', :joined, NULL, NULL, 'REMOVED_BY_ORGANIZATION'),
+                    (:org_id, :prof_id, :s_out, :c5, 'IN_QUEUE', :joined, NULL, NULL, NULL)
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": prof_id,
+                "s1": slot_in_1,
+                "s2": slot_in_2,
+                "s3": slot_in_3,
+                "s_out": slot_out,
+                "c0": customer_ids[0],
+                "c1": customer_ids[1],
+                "c2": customer_ids[2],
+                "c3": customer_ids[3],
+                "c4": customer_ids[4],
+                "c5": customer_ids[5],
+                "joined": base_day - timedelta(days=1),
+                "cooldown": base_day + timedelta(hours=8),
+                "expires": base_day + timedelta(hours=11),
+            },
+        )
+        entries_q = await conn.execute(
+            text("SELECT id, customer_id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id ASC"),
+            {"org_id": org_id},
+        )
+        entry_by_cust = {r["customer_id"]: r["id"] for r in entries_q.mappings().all()}
+
+    # Create blackout (status=PENDING) -> must NOT alter any waitlist entries
+    create_bo_resp = await client.post(
+        f"/v1/professionals/{prof_id}/blackouts",
+        json={
+            "start_at": slot_in_1.isoformat(),
+            "end_at": slot_out.isoformat(),
+            "reason": "Doctor unavailable",
+        },
+        headers=data["owner_headers"],
+    )
+    assert create_bo_resp.status_code == 201
+    blackout_id = int(create_bo_resp.json()["message"].split("BlackoutID = ")[1].rstrip("."))
+
+    async with db_module.engine.connect() as conn:
+        pending_check = await conn.execute(
+            text("SELECT status FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_by_cust[customer_ids[0]]},
+        )
+        assert pending_check.scalar() == "IN_QUEUE"
+
+    # Approve blackout -> cancels entries 0, 1, 2 with SCHEDULE_CANCELLED
+    approve_resp = await client.post(
+        f"/v1/blackouts/{blackout_id}/approve",
+        headers=data["owner_headers"],
+    )
+    assert approve_resp.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        after_q = await conn.execute(
+            text(
+                "SELECT customer_id, status, exit_reason, expires_at, next_offer_at "
+                "FROM waitlist_entries WHERE org_id = :org_id"
+            ),
+            {"org_id": org_id},
+        )
+        after_rows = {r["customer_id"]: dict(r) for r in after_q.mappings().all()}
+
+        audit_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM audit_logs
+                WHERE organization_id = :org_id
+                  AND actor_user_id = :actor_id
+                  AND action = 'CANCEL'
+                  AND entity_type = 'WAITLIST_ENTRY'
+                """
+            ),
+            {"org_id": org_id, "actor_id": data["owner"]["id"]},
+        )
+        cancel_audit_count = audit_q.scalar()
+
+    for idx in (0, 1, 2):
+        row = after_rows[customer_ids[idx]]
+        assert row["status"] == "CANCELLED"
+        assert row["exit_reason"] == "SCHEDULE_CANCELLED"
+        assert row["expires_at"] is None
+        assert row["next_offer_at"] is None
+
+    assert after_rows[customer_ids[3]]["status"] == "CLOSED"
+    assert after_rows[customer_ids[3]]["exit_reason"] == "SLOT_BOOKED"
+    assert after_rows[customer_ids[4]]["status"] == "CANCELLED"
+    assert after_rows[customer_ids[4]]["exit_reason"] == "REMOVED_BY_ORGANIZATION"
+    assert after_rows[customer_ids[5]]["status"] == "IN_QUEUE"
+    assert cancel_audit_count == 3
+
+    # Confirming an entry cancelled by schedule returns 422 "Appointment cancelled."
+    offered_cancelled_id = entry_by_cust[customer_ids[2]]
+    confirm_cancelled_resp = await client.post(
+        f"/v1/waitlist/{offered_cancelled_id}/confirm",
+        json={"procedure_id": procedure_id},
+        headers=data["owner_headers"],
+    )
+    assert confirm_cancelled_resp.status_code == 422
+    assert confirm_cancelled_resp.json()["detail"] == "Appointment cancelled."
+
+
+@pytest.mark.asyncio
+async def test_blackout_rejection_does_not_alter_waitlist_entries(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    prof_resp = await client.post(
+        "/v1/professionals",
+        json={
+            "organization_id": org_id,
+            "user_id": data["owner"]["id"],
+            "name": unique_name("ProReject"),
+            "buffer_time_minutes": 0,
+            "is_active": True,
+        },
+        headers=data["owner_headers"],
+    )
+    prof_id = int(prof_resp.json()["message"].split("PfID = ")[1].split(",")[0])
+    seeded = await _seed_waitlist_fixtures(org_id)
+
+    slot_start = (datetime.now(timezone.utc) + timedelta(days=12)).replace(
+        hour=14, minute=0, second=0, microsecond=0, tzinfo=None
+    )
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status, joined_at
+                )
+                VALUES (:org_id, :prof_id, :slot, :cust_id, 'IN_QUEUE', :joined)
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": prof_id,
+                "slot": slot_start,
+                "cust_id": seeded["customer_id"],
+                "joined": slot_start - timedelta(hours=2),
+            },
+        )
+        eq = await conn.execute(
+            text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": org_id},
+        )
+        entry_id = eq.scalar()
+
+    create_bo = await client.post(
+        f"/v1/professionals/{prof_id}/blackouts",
+        json={
+            "start_at": slot_start.isoformat(),
+            "end_at": (slot_start + timedelta(hours=2)).isoformat(),
+            "reason": "Rejected request",
+        },
+        headers=data["owner_headers"],
+    )
+    blackout_id = int(create_bo.json()["message"].split("BlackoutID = ")[1].rstrip("."))
+
+    reject_resp = await client.post(
+        f"/v1/blackouts/{blackout_id}/reject",
+        headers=data["owner_headers"],
+    )
+    assert reject_resp.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        status_q = await conn.execute(
+            text("SELECT status FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_id},
+        )
+        assert status_q.scalar() == "IN_QUEUE"
+
+@pytest.mark.asyncio
+async def test_approve_already_accepted_or_rejected_blackout_guards(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    prof_resp = await client.post(
+        "/v1/professionals",
+        json={
+            "organization_id": org_id,
+            "user_id": data["owner"]["id"],
+            "name": unique_name("ProGuard"),
+            "buffer_time_minutes": 0,
+            "is_active": True,
+        },
+        headers=data["owner_headers"],
+    )
+    prof_id = int(prof_resp.json()["message"].split("PfID = ")[1].split(",")[0])
+    seeded = await _seed_waitlist_fixtures(org_id)
+
+    day_1 = (datetime.now(timezone.utc) + timedelta(days=15)).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    )
+    day_2 = day_1 + timedelta(days=1)
+
+    # Seed an OFFERED entry on day_1 and an IN_QUEUE entry on day_2
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status, joined_at, expires_at
+                )
+                VALUES (:org_id, :prof_id, :s1, :cust_id, 'OFFERED', :joined, :exp)
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": prof_id,
+                "s1": day_1,
+                "cust_id": seeded["customer_id"],
+                "joined": day_1 - timedelta(hours=2),
+                "exp": day_1 + timedelta(hours=1),
+            },
+        )
+        offered_q = await conn.execute(
+            text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": org_id},
+        )
+        offered_entry_id = offered_q.scalar()
+
+    # Create and approve blackout 1 -> cancels OFFERED entry with actor_user_id == owner
+    bo1_resp = await client.post(
+        f"/v1/professionals/{prof_id}/blackouts",
+        json={
+            "start_at": day_1.isoformat(),
+            "end_at": (day_1 + timedelta(hours=2)).isoformat(),
+            "reason": "Window 1",
+        },
+        headers=data["owner_headers"],
+    )
+    bo1_id = int(bo1_resp.json()["message"].split("BlackoutID = ")[1].rstrip("."))
+
+    app1 = await client.post(f"/v1/blackouts/{bo1_id}/approve", headers=data["owner_headers"])
+    assert app1.status_code == 200
+
+    # Approve blackout 1 again -> 200 idempotent, NO duplicate audit logs
+    app1_repeat = await client.post(f"/v1/blackouts/{bo1_id}/approve", headers=data["owner_headers"])
+    assert app1_repeat.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        bo_audit_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM audit_logs
+                WHERE entity_type = 'BLACKOUT' AND entity_id = :bo_id AND action = 'UPDATE'
+                """
+            ),
+            {"bo_id": bo1_id},
+        )
+        assert bo_audit_q.scalar() == 1
+
+        wl_audit_q = await conn.execute(
+            text(
+                """
+                SELECT actor_user_id FROM audit_logs
+                WHERE entity_type = 'WAITLIST_ENTRY' AND entity_id = :entry_id AND action = 'CANCEL'
+                """
+            ),
+            {"entry_id": offered_entry_id},
+        )
+        assert wl_audit_q.scalar() == data["owner"]["id"]
+
+    # Create blackout 2, reject it, then add an IN_QUEUE entry and try to approve -> 409, queue untouched
+    bo2_resp = await client.post(
+        f"/v1/professionals/{prof_id}/blackouts",
+        json={
+            "start_at": day_2.isoformat(),
+            "end_at": (day_2 + timedelta(hours=2)).isoformat(),
+            "reason": "Window 2",
+        },
+        headers=data["owner_headers"],
+    )
+    bo2_id = int(bo2_resp.json()["message"].split("BlackoutID = ")[1].rstrip("."))
+
+    rej2 = await client.post(f"/v1/blackouts/{bo2_id}/reject", headers=data["owner_headers"])
+    assert rej2.status_code == 200
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status, joined_at
+                )
+                VALUES (:org_id, :prof_id, :s2, :cust_id, 'IN_QUEUE', :joined)
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": prof_id,
+                "s2": day_2,
+                "cust_id": seeded["customer_id"],
+                "joined": day_2 - timedelta(hours=2),
+            },
+        )
+        in_queue_q = await conn.execute(
+            text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": org_id},
+        )
+        in_queue_id = in_queue_q.scalar()
+
+    app2_after_reject = await client.post(f"/v1/blackouts/{bo2_id}/approve", headers=data["owner_headers"])
+    assert app2_after_reject.status_code == 409
+
+    async with db_module.engine.connect() as conn:
+        status_q = await conn.execute(
+            text("SELECT status FROM waitlist_entries WHERE id = :id"),
+            {"id": in_queue_id},
+        )
+        assert status_q.scalar() == "IN_QUEUE"

@@ -34,7 +34,7 @@ from app.api.v1.services.procedure_service import (
     search_procedure_by_id,
 )
 from app.api.v1.services.professional_service import (
-    approve_blackout,
+    approve_blackout_with_waitlist,
     change_is_active,
     check_existing_weekday,
     check_professional_access,
@@ -808,40 +808,43 @@ async def approve_blackout_route(request: Request, id: int, user_id: int = Depen
     if not await check_professional_access(user_id, professional["organization_id"]):
         raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
 
-    # Else, approve blackout
-    approved_blackout = await approve_blackout(id)
+    # Get IP Address and User organization id
+    ip_address = get_ip_from_request(request)
+    user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
 
-    if approved_blackout:
+    # If condition check doesn't fail, approve blackout
+    try:
+        approved_blackout, cancelled_entries, was_transitioned = await approve_blackout_with_waitlist(
+            blackout_id=id,
+            org_id=user_organization_id,
+            actor_user_id=user_id,
+            ip_address=ip_address,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if approved_blackout and was_transitioned:
         # ==== AUDIT LOGS ENTRY ====
-        # Add new values to a dict and log action
-        new_values = {
-            "status": "ACCEPTED"
-        }
-
-        # Get IP Address
-        ip_address = get_ip_from_request(request)
-
-        # Get user organization_id
-        user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
-
         # Log action
         await log_action(
             organization_id=user_organization_id,
             actor_user_id=user_id,
-            action='UPDATE',
-            entity_type='BLACKOUT',
+            action="UPDATE",
+            entity_type="BLACKOUT",
             entity_id=id,
             old_values=blackout,
-            new_values=new_values,
+            new_values={"status": "ACCEPTED"},
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
         # ==== STRUCTURED LOGGING ====
         logger.info(
-            f"Blackout accepted: id={id}, "
-            f"org_id={user_organization_id}"
+            "Blackout accepted: id=%s, org_id=%s, cancelled_waitlist_entries=%s",
+            id,
+            user_organization_id,
+            len(cancelled_entries),
         )
 
     return approved_blackout

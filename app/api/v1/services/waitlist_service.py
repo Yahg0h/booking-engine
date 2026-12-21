@@ -1,7 +1,7 @@
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -953,3 +953,102 @@ async def expire_overdue_offers(
         "offers_sent": offers_sent_count,
         "errors": errors_count,
     }
+
+async def cancel_waitlist_entries_for_schedule_window(
+    conn: AsyncConnection,
+    *,
+    org_id: int,
+    professional_id: int,
+    window_start: datetime,
+    window_end: datetime,
+    blackout_id: int,
+    actor_user_id: int | None,
+    ip_address: str | None = None,
+) -> list[dict]:
+    """
+    Cancels all active waitlist entries (IN_QUEUE or OFFERED) for a professional
+    within [window_start, window_end) inside an active transaction (`conn`).
+
+    Caller must acquire `lock_professional(conn, professional_id)` beforehand to preserve
+    the global lock order (professional -> blackout -> waitlist_entries).
+    """
+    entries_res = await conn.execute(
+        text(
+            """
+            SELECT * FROM waitlist_entries
+            WHERE org_id = :org_id
+              AND professional_id = :professional_id
+              AND start_at >= :window_start
+              AND start_at < :window_end
+              AND status IN ('IN_QUEUE', 'OFFERED')
+            ORDER BY id ASC
+            FOR UPDATE
+            """
+        ),
+        {
+            "org_id": org_id,
+            "professional_id": professional_id,
+            "window_start": window_start,
+            "window_end": window_end,
+        },
+    )
+    active_entries = [dict(row) for row in entries_res.mappings().all()]
+    if not active_entries:
+        return []
+
+    entry_ids = [int(row["id"]) for row in active_entries]
+
+    await conn.execute(
+        text(
+            """
+            UPDATE waitlist_entries
+            SET status = 'CANCELLED',
+                exit_reason = 'SCHEDULE_CANCELLED',
+                expires_at = NULL,
+                next_offer_at = NULL
+            WHERE org_id = :org_id
+              AND professional_id = :professional_id
+              AND start_at >= :window_start
+              AND start_at < :window_end
+              AND status IN ('IN_QUEUE', 'OFFERED')
+            """
+        ),
+        {
+            "org_id": org_id,
+            "professional_id": professional_id,
+            "window_start": window_start,
+            "window_end": window_end,
+        },
+    )
+
+    for entry in active_entries:
+        await log_action_with_conn(
+            conn,
+            organization_id=org_id,
+            actor_user_id=actor_user_id,
+            action="CANCEL",
+            entity_type="WAITLIST_ENTRY",
+            entity_id=int(entry["id"]),
+            old_values={"status": entry["status"]},
+            new_values={
+                "status": "CANCELLED",
+                "exit_reason": "SCHEDULE_CANCELLED",
+            },
+            metadata={
+                "source": "api",
+                "trigger": "schedule_cancelled",
+                "blackout_id": blackout_id,
+            },
+            ip_address=ip_address,
+        )
+
+    updated_query = text(
+        """
+        SELECT * FROM waitlist_entries
+        WHERE id IN :entry_ids
+        ORDER BY id ASC
+        """
+    ).bindparams(bindparam("entry_ids", expanding=True))
+
+    updated_res = await conn.execute(updated_query, {"entry_ids": entry_ids})
+    return [dict(row) for row in updated_res.mappings().all()]

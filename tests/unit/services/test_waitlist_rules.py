@@ -821,17 +821,47 @@ def test_validate_offer_confirmation_success():
       "next_offer_at": None,
     }
 
-@pytest.mark.parametrize("invalid_status", ["IN_QUEUE", "CANCELLED", "CLOSED"])
-def test_validate_offer_confirmation_non_offered_raises_422(invalid_status):
+@pytest.mark.parametrize(
+    ("status", "exit_reason"),
+    [
+        ("IN_QUEUE", None),
+        ("CLOSED", "SLOT_BOOKED"),
+        ("CANCELLED", "MAX_ATTEMPTS_REACHED"),
+        ("CANCELLED", "REMOVED_BY_ORGANIZATION"),
+    ],
+)
+def test_validate_offer_confirmation_non_offered_raises_422(status, exit_reason):
     now = datetime(2026, 12, 16, 10, 0, 0)
     with pytest.raises(WaitlistRuleError) as exc_info:
         validate_offer_confirmation(
-            {"id": 1, "status": invalid_status, "expires_at": now + timedelta(minutes=10)},
+            {
+                "id": 1,
+                "status": status,
+                "exit_reason": exit_reason,
+                "expires_at": now + timedelta(minutes=10),
+            },
             schedule_cancelled=False,
             slot_has_active_appointment=False,
             now=now,
         )
     assert exc_info.value.code == "CONFIRM_ENTRY_NOT_OFFERED"
+
+def test_validate_offer_confirmation_cancelled_by_schedule_raises_slot_cancelled():
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        validate_offer_confirmation(
+            {
+                "id": 1,
+                "status": "CANCELLED",
+                "exit_reason": "SCHEDULE_CANCELLED",
+                "expires_at": None,
+            },
+            schedule_cancelled=False,
+            slot_has_active_appointment=False,
+            now=now,
+        )
+    assert exc_info.value.code == "SLOT_CANCELLED"
+    assert str(exc_info.value) == "Appointment cancelled."
 
 def test_validate_offer_confirmation_expired_raises_422():
     now = datetime(2026, 12, 16, 10, 0, 0)
