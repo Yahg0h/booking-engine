@@ -4,7 +4,7 @@ Routes for managing waitlist entries.
 import logging
 from datetime import UTC
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.api.v1.middleware.rate_limiter import limiter
 from app.api.v1.schemas.schemas import WaitlistEntryCreate, WaitlistOfferConfirm
@@ -20,6 +20,10 @@ from app.api.v1.services.waitlist_service import (
     create_waitlist_entry,
     decline_waitlist_offer,
     get_waitlist_entry_by_id_and_org,
+    list_open_waitlist_queues,
+    list_pending_waitlist_notices,
+    list_pending_waitlist_offers,
+    mark_waitlist_notice_sent,
     mark_waitlist_offer_opened,
     remove_waitlist_entry,
 )
@@ -41,6 +45,7 @@ WAITLIST_ERROR_STATUS_MAP: dict[str, int] = {
     "CONFIRM_ENTRY_NOT_OFFERED": 422,
     "CONFIRM_OFFER_EXPIRED": 422,
     "SLOT_ALREADY_BOOKED": 409,
+    "ENTRY_NOT_NOTIFIABLE": 409,
 }
 
 
@@ -65,6 +70,61 @@ async def require_waitlist_operator(
         )
     return user_id, int(user["organization_id"])
 
+
+# ==========================================
+# PANEL READ ROUTES
+# ==========================================
+
+@router.get("/waitlist/offers", status_code=200)
+@limiter.limit("60/minute")
+async def get_pending_waitlist_offers_route(
+    request: Request,
+    professional_id: int | None = None,
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """Lists active OFFERED waitlist entries for the operator's organization."""
+    _, org_id = operator
+    return await list_pending_waitlist_offers(
+        org_id=org_id,
+        professional_id=professional_id,
+    )
+
+
+@router.get("/waitlist/queues", status_code=200)
+@limiter.limit("60/minute")
+async def get_open_waitlist_queues_route(
+    request: Request,
+    professional_id: int | None = None,
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """Lists open IN_QUEUE waitlist entries with 1-based positions."""
+    _, org_id = operator
+    return await list_open_waitlist_queues(
+        org_id=org_id,
+        professional_id=professional_id,
+    )
+
+
+@router.get("/waitlist/notices", status_code=200)
+@limiter.limit("60/minute")
+async def get_pending_waitlist_notices_route(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """Lists paginated pending customer notices for the operator's organization."""
+    _, org_id = operator
+    return await list_pending_waitlist_notices(
+        org_id=org_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+# ==========================================
+# ACTION ROUTES
+# ==========================================
 
 @router.post("/waitlist", status_code=201)
 @limiter.limit("30/minute")
@@ -433,3 +493,42 @@ async def confirm_waitlist_offer_route(
         "entry": confirmed_entry,
         "appointment": appointment,
     }
+
+@router.post("/waitlist/{id}/notify", status_code=200)
+@limiter.limit("60/minute")
+async def mark_waitlist_notice_sent_route(
+    request: Request,
+    id: int,
+    operator: tuple[int, int] = Depends(require_waitlist_operator),
+):
+    """
+    Idempotently marks a closed/cancelled waitlist entry as notified.
+    Does not write to audit_logs.
+    """
+    user_id, org_id = operator
+
+    try:
+        notified_entry = await mark_waitlist_notice_sent(
+            entry_id=id,
+            org_id=org_id,
+        )
+    except WaitlistRuleError as exc:
+        status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
+        if status_code is None:
+            raise RuntimeError(f"Unmapped WaitlistRuleError code: {exc.code}") from exc
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+    if notified_entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Waitlist entry not found.",
+        )
+
+    logger.info(
+        "Waitlist notice marked as sent: id=%s, org_id=%s, actor_user_id=%s",
+        id,
+        org_id,
+        user_id,
+    )
+
+    return notified_entry

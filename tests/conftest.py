@@ -31,6 +31,7 @@ IDEMPOTENCY_REQUIRED_ROUTES = (
     re.compile(r"^/v1/waitlist/\d+/open$"),
     re.compile(r"^/v1/waitlist/\d+/decline$"),
     re.compile(r"^/v1/waitlist/\d+/confirm$"),
+    re.compile(r"^/v1/waitlist/\d+/notify$"),
 )
 
 

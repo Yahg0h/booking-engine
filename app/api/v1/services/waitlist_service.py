@@ -7,14 +7,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.api.v1.services.audit_service import log_action_with_conn
 from app.api.v1.services.waitlist_rules import (
+    NOTIFIABLE_EXIT_REASONS,
     WaitlistRuleError,
     build_new_waitlist_entry,
     build_waitlist_entry_removal,
     build_waitlist_offer,
+    compute_offer_seconds_remaining,
+    compute_queue_positions,
     resolve_offer_expiration,
     resolve_slot_status,
     select_next_eligible_entry,
     validate_offer_confirmation,
+    validate_waitlist_notice_mark,
 )
 from app.database import engine
 
@@ -364,8 +368,8 @@ async def mark_waitlist_offer_opened(
 
         if existing["expires_at"] is not None and existing["expires_at"] <= current_time:
          raise WaitlistRuleError(
-             "OFFER_EXPIRED",
-             "This offer has already expired and can no longer be opened.",
+            "OFFER_EXPIRED",
+            "This offer has already expired and can no longer be opened.",
          )
 
         await conn.execute(
@@ -1052,3 +1056,227 @@ async def cancel_waitlist_entries_for_schedule_window(
 
     updated_res = await conn.execute(updated_query, {"entry_ids": entry_ids})
     return [dict(row) for row in updated_res.mappings().all()]
+
+async def list_pending_waitlist_offers(
+    *,
+    org_id: int,
+    professional_id: int | None = None,
+    now: datetime | None = None,
+) -> list[dict]:
+    """
+    Lists active OFFERED entries (expires_at > now) for an organization,
+    enriched with customer/professional names and `seconds_remaining`.
+    """
+    current_time = now or datetime.now(UTC).replace(tzinfo=None)
+
+    where_clauses = [
+        "w.org_id = :org_id",
+        "w.status = 'OFFERED'",
+        "w.expires_at > :now",
+    ]
+    params: dict = {"org_id": org_id, "now": current_time}
+
+    if professional_id is not None:
+        where_clauses.append("w.professional_id = :professional_id")
+        params["professional_id"] = professional_id
+
+    query = f"""
+        SELECT
+            w.*,
+            c.name AS customer_name,
+            c.phone AS customer_phone,
+            c.email AS customer_email,
+            p.name AS professional_name
+        FROM waitlist_entries w
+        JOIN customers c ON c.id = w.customer_id
+        JOIN professionals p ON p.id = w.professional_id
+        WHERE {' AND '.join(where_clauses)}
+        ORDER BY w.expires_at ASC, w.id ASC
+    """
+
+    async with engine.connect() as conn:
+        res = await conn.execute(text(query), params)
+        rows = res.mappings().all()
+
+    offers: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        item["seconds_remaining"] = compute_offer_seconds_remaining(
+            item["expires_at"],
+            current_time,
+        )
+        offers.append(item)
+    return offers
+
+
+async def list_open_waitlist_queues(
+    *,
+    org_id: int,
+    professional_id: int | None = None,
+    now: datetime | None = None,
+) -> list[dict]:
+    """
+    Lists open IN_QUEUE entries for an organization grouped by slot
+    (professional_id, start_at), ordered by (joined_at ASC, id ASC) with
+    1-based `position` and `in_cooldown` attached.
+    """
+    current_time = now or datetime.now(UTC).replace(tzinfo=None)
+
+    where_clauses = [
+        "w.org_id = :org_id",
+        "w.status = 'IN_QUEUE'",
+    ]
+    params: dict = {"org_id": org_id}
+
+    if professional_id is not None:
+        where_clauses.append("w.professional_id = :professional_id")
+        params["professional_id"] = professional_id
+
+    query = f"""
+        SELECT
+            w.*,
+            c.name AS customer_name,
+            c.phone AS customer_phone,
+            c.email AS customer_email,
+            p.name AS professional_name
+        FROM waitlist_entries w
+        JOIN customers c ON c.id = w.customer_id
+        JOIN professionals p ON p.id = w.professional_id
+        WHERE {' AND '.join(where_clauses)}
+        ORDER BY w.professional_id ASC, w.start_at ASC, w.joined_at ASC, w.id ASC
+    """
+
+    async with engine.connect() as conn:
+        res = await conn.execute(text(query), params)
+        rows = [dict(row) for row in res.mappings().all()]
+
+    # Partition by (professional_id, start_at) so positions are 1..N per slot
+    grouped: dict[tuple[int, datetime], list[dict]] = {}
+    for row in rows:
+        key = (int(row["professional_id"]), row["start_at"])
+        grouped.setdefault(key, []).append(row)
+
+    result: list[dict] = []
+    for slot_entries in grouped.values():
+        result.extend(compute_queue_positions(slot_entries, current_time))
+
+    return result
+
+
+async def list_pending_waitlist_notices(
+    *,
+    org_id: int,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """
+    Lists paginated pending customer notices for an organization:
+    entries with notified_at IS NULL and exit_reason in NOTIFIABLE_EXIT_REASONS.
+    """
+    reasons = tuple(sorted(NOTIFIABLE_EXIT_REASONS))
+
+    where_sql = """
+        WHERE w.org_id = :org_id
+          AND w.notified_at IS NULL
+          AND w.status IN ('CLOSED', 'CANCELLED')
+          AND w.exit_reason IN :reasons
+    """
+
+    count_query = text(
+        f"""
+        SELECT COUNT(*) FROM waitlist_entries w
+        {where_sql}
+        """
+    ).bindparams(bindparam("reasons", expanding=True))
+
+    items_query = text(
+        f"""
+        SELECT
+            w.*,
+            c.name AS customer_name,
+            c.phone AS customer_phone,
+            c.email AS customer_email,
+            p.name AS professional_name
+        FROM waitlist_entries w
+        JOIN customers c ON c.id = w.customer_id
+        JOIN professionals p ON p.id = w.professional_id
+        {where_sql}
+        ORDER BY w.id ASC
+        LIMIT :limit OFFSET :offset
+        """
+    ).bindparams(bindparam("reasons", expanding=True))
+
+    async with engine.connect() as conn:
+        total_res = await conn.execute(
+            count_query,
+            {"org_id": org_id, "reasons": reasons},
+        )
+        total = int(total_res.scalar() or 0)
+
+        items_res = await conn.execute(
+            items_query,
+            {
+                "org_id": org_id,
+                "reasons": reasons,
+                "limit": limit,
+                "offset": offset,
+            },
+        )
+        items = [dict(row) for row in items_res.mappings().all()]
+
+    return {
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+async def mark_waitlist_notice_sent(
+    *,
+    entry_id: int,
+    org_id: int,
+    now: datetime | None = None,
+) -> dict | None:
+    """
+    Idempotently sets `notified_at = COALESCE(notified_at, :now)` for a valid
+    closed/cancelled notice entry.
+
+    - Returns None if entry does not exist or belongs to another organization (route -> 404).
+    - Raises WaitlistRuleError('ENTRY_NOT_NOTIFIABLE') if status/exit_reason is invalid (route -> 409).
+    - Preserves original `notified_at` on subsequent calls.
+    """
+    current_time = now or datetime.now(UTC).replace(tzinfo=None)
+
+    async with engine.begin() as conn:
+        existing_res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+            {"id": entry_id, "org_id": org_id},
+        )
+        existing = existing_res.mappings().one_or_none()
+        if existing is None:
+            return None
+
+        validate_waitlist_notice_mark(dict(existing))
+
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET notified_at = COALESCE(notified_at, :now)
+                WHERE id = :id
+                  AND org_id = :org_id
+                """
+            ),
+            {
+                "id": entry_id,
+                "org_id": org_id,
+                "now": current_time,
+            },
+        )
+
+        updated_res = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+            {"id": entry_id, "org_id": org_id},
+        )
+        return dict(updated_res.mappings().one())

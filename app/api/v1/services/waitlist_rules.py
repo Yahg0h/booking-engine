@@ -300,3 +300,57 @@ def validate_offer_confirmation(
         "expires_at": None,
         "next_offer_at": None,
     }
+
+NOTIFIABLE_EXIT_REASONS: frozenset[str] = frozenset({
+    "SLOT_BOOKED",
+    "SCHEDULE_CANCELLED",
+    "MAX_ATTEMPTS_REACHED",
+    "MAX_UNVIEWED_REACHED",
+})
+
+
+def compute_offer_seconds_remaining(expires_at: datetime, now: datetime) -> int:
+    """
+    Pure rule returning remaining seconds for an active offer (>= 0).
+    """
+    return max(0, int((expires_at - now).total_seconds()))
+
+
+def compute_queue_positions(
+    entries: Sequence[dict[str, Any]],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """
+    Pure rule for a single slot's queue entries.
+    Filters strictly to status == 'IN_QUEUE', sorts deterministically by
+    (joined_at ASC, id ASC), and attaches 1-based `position` and `in_cooldown`.
+    """
+    in_queue = [e for e in entries if e.get("status") == "IN_QUEUE"]
+    ordered = sorted(in_queue, key=lambda e: (e["joined_at"], e["id"]))
+
+    result: list[dict[str, Any]] = []
+    for idx, entry in enumerate(ordered, start=1):
+        next_offer_at = entry.get("next_offer_at")
+        in_cooldown = next_offer_at is not None and next_offer_at > now
+        result.append(
+            {
+                **entry,
+                "position": idx,
+                "in_cooldown": in_cooldown,
+            }
+        )
+    return result
+
+
+def validate_waitlist_notice_mark(entry: dict[str, Any]) -> None:
+    """
+    Pure rule validating that an entry can be marked as notified.
+    Raises WaitlistRuleError('ENTRY_NOT_NOTIFIABLE') if status or exit_reason is invalid.
+    """
+    status = entry.get("status")
+    exit_reason = entry.get("exit_reason")
+    if status not in {"CLOSED", "CANCELLED"} or exit_reason not in NOTIFIABLE_EXIT_REASONS:
+        raise WaitlistRuleError(
+            "ENTRY_NOT_NOTIFIABLE",
+            "This waitlist entry does not qualify for customer notification.",
+        )

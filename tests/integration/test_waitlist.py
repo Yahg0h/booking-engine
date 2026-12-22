@@ -2809,3 +2809,369 @@ async def test_approve_already_accepted_or_rejected_blackout_guards(client):
             {"id": in_queue_id},
         )
         assert status_q.scalar() == "IN_QUEUE"
+
+# ==========================================
+# Panel Read & Notice Routes
+# ==========================================
+
+@pytest.mark.asyncio
+async def test_panel_pending_offers_filters_expired_and_other_org_and_computes_remaining(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    org_a = await setup_org_with_owner(client, root_headers)
+    org_b = await setup_org_with_owner(client, root_headers)
+
+    seeded_a1 = await _seed_waitlist_fixtures(org_a["org"]["id"])
+    seeded_a2 = await _seed_waitlist_fixtures(org_a["org"]["id"])
+    seeded_b = await _seed_waitlist_fixtures(org_b["org"]["id"])
+
+    fixed_now = datetime(2026, 12, 31, 10, 0, 0)
+    slot_a = datetime(2026, 12, 31, 14, 0, 0)
+    slot_b = datetime(2026, 12, 31, 15, 0, 0)
+
+    # Seed:
+    # 1) Org A active offer expiring in 300s -> MUST appear with seconds_remaining == 300
+    # 2) Org A expired offer (expires_at < fixed_now) -> MUST NOT appear
+    # 3) Org B active offer -> MUST NOT appear for Org A
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status, joined_at, expires_at
+                )
+                VALUES
+                    (:org_a, :prof_a1, :slot_a, :cust_a1, 'OFFERED', :joined, :exp_valid),
+                    (:org_a, :prof_a2, :slot_a, :cust_a2, 'OFFERED', :joined, :exp_past),
+                    (:org_b, :prof_b, :slot_b, :cust_b, 'OFFERED', :joined, :exp_valid)
+                """
+            ),
+            {
+                "org_a": org_a["org"]["id"],
+                "prof_a1": seeded_a1["professional_id"],
+                "cust_a1": seeded_a1["customer_id"],
+                "prof_a2": seeded_a2["professional_id"],
+                "cust_a2": seeded_a2["customer_id"],
+                "org_b": org_b["org"]["id"],
+                "prof_b": seeded_b["professional_id"],
+                "cust_b": seeded_b["customer_id"],
+                "slot_a": slot_a,
+                "slot_b": slot_b,
+                "joined": fixed_now - timedelta(hours=1),
+                "exp_valid": fixed_now + timedelta(seconds=300),
+                "exp_past": fixed_now - timedelta(seconds=10),
+            },
+        )
+
+    with patch.object(waitlist_service, "datetime") as mock_dt:
+        mock_dt.now.return_value = fixed_now.replace(tzinfo=timezone.utc)
+        resp = await client.get("/v1/waitlist/offers", headers=org_a["owner_headers"])
+
+    assert resp.status_code == 200
+    items = resp.json()
+    assert len(items) == 1
+    assert items[0]["customer_id"] == seeded_a1["customer_id"]
+    assert items[0]["seconds_remaining"] == 300
+
+
+@pytest.mark.asyncio
+async def test_panel_open_queues_tracks_cooldown_and_reorders_after_decline(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    seeded_1 = await _seed_waitlist_fixtures(org_id)
+    seeded_2 = await _seed_waitlist_fixtures(org_id)
+
+    slot_naive = datetime(2026, 12, 31, 16, 0, 0)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=org_id,
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    # Join customer 1 first, then customer 2
+    r1 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_1["professional_id"],
+            "customer_id": seeded_1["customer_id"],
+            "start_at": "2026-12-31T16:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    r2 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded_1["professional_id"],
+            "customer_id": seeded_2["customer_id"],
+            "start_at": "2026-12-31T16:00:00Z",
+        },
+        headers=data["owner_headers"],
+    )
+    e1_id = r1.json()["id"]
+    e2_id = r2.json()["id"]
+
+    # Put customer 1 in cooldown and check queue positions:
+    # customer 1 stays position=1 with in_cooldown=True; customer 2 is position=2 with in_cooldown=False
+    now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+    now_naive = now_utc.replace(tzinfo=None)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE waitlist_entries SET joined_at = :j1, next_offer_at = :cd WHERE id = :id1"),
+            {
+                "j1": now_naive - timedelta(minutes=20),
+                "cd": now_naive + timedelta(minutes=5),
+                "id1": e1_id,
+            },
+        )
+        await conn.execute(
+            text("UPDATE waitlist_entries SET joined_at = :j2 WHERE id = :id2"),
+            {"j2": now_naive - timedelta(minutes=10), "id2": e2_id},
+        )
+
+    q_resp = await client.get(
+        f"/v1/waitlist/queues?professional_id={seeded_1['professional_id']}",
+        headers=data["owner_headers"],
+    )
+    assert q_resp.status_code == 200
+    queue_items = q_resp.json()
+    assert [(i["id"], i["position"], i["in_cooldown"]) for i in queue_items] == [
+        (e1_id, 1, True),
+        (e2_id, 2, False),
+    ]
+
+    # Now make customer 1 OFFERED, decline it -> customer 1 gets new joined_at and drops behind customer 2
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE waitlist_entries SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00', next_offer_at = NULL WHERE id = :id1"
+            ),
+            {"id1": e1_id},
+        )
+
+    decline_resp = await client.post(
+        f"/v1/waitlist/{e1_id}/decline",
+        headers=data["owner_headers"],
+    )
+    assert decline_resp.status_code == 200
+
+    q_after_decline = await client.get(
+        f"/v1/waitlist/queues?professional_id={seeded_1['professional_id']}",
+        headers=data["owner_headers"],
+    )
+    after_items = q_after_decline.json()
+    assert [i["id"] for i in after_items] == [e2_id, e1_id]
+    assert after_items[0]["position"] == 1
+    assert after_items[1]["position"] == 2
+    assert after_items[1]["in_cooldown"] is True
+
+
+@pytest.mark.asyncio
+async def test_panel_notices_pagination_filtering_and_idempotent_notify(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    org_a = await setup_org_with_owner(client, root_headers)
+    org_b = await setup_org_with_owner(client, root_headers)
+
+    staff_a = await api_create_staff(client, org_a["owner_headers"], org_a["org"]["id"])
+    staff_a_headers = await api_login_headers(client, staff_a["email"], staff_a["password"])
+
+    seeded_a = await _seed_waitlist_fixtures(org_a["org"]["id"])
+    slot = datetime(2026, 12, 31, 17, 0, 0)
+
+    # Seed 5 rows in Org A:
+    # - 3 valid notifiable rows (SLOT_BOOKED, SCHEDULE_CANCELLED, MAX_ATTEMPTS_REACHED)
+    # - 1 REMOVED_BY_ORGANIZATION (must NOT appear)
+    # - 1 IN_QUEUE (must NOT appear, and notify must return 409)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status, exit_reason, joined_at
+                )
+                VALUES
+                    (:org_a, :prof, :s1, :cust, 'CLOSED', 'SLOT_BOOKED', :joined),
+                    (:org_a, :prof, :s2, :cust, 'CANCELLED', 'SCHEDULE_CANCELLED', :joined),
+                    (:org_a, :prof, :s3, :cust, 'CANCELLED', 'MAX_ATTEMPTS_REACHED', :joined),
+                    (:org_a, :prof, :s4, :cust, 'CANCELLED', 'REMOVED_BY_ORGANIZATION', :joined),
+                    (:org_a, :prof, :s5, :cust, 'IN_QUEUE', NULL, :joined)
+                """
+            ),
+            {
+                "org_a": org_a["org"]["id"],
+                "prof": seeded_a["professional_id"],
+                "cust": seeded_a["customer_id"],
+                "s1": slot,
+                "s2": slot + timedelta(hours=1),
+                "s3": slot + timedelta(hours=2),
+                "s4": slot + timedelta(hours=3),
+                "s5": slot + timedelta(hours=4),
+                "joined": slot - timedelta(days=1),
+            },
+        )
+        rows_q = await conn.execute(
+            text("SELECT id, status, exit_reason FROM waitlist_entries WHERE org_id = :org_a ORDER BY id ASC"),
+            {"org_a": org_a["org"]["id"]},
+        )
+        seeded_rows = [dict(r) for r in rows_q.mappings().all()]
+
+    notifiable_ids = [r["id"] for r in seeded_rows[:3]]
+    removed_id = seeded_rows[3]["id"]
+    in_queue_id = seeded_rows[4]["id"]
+
+    # Paginated fetch: page 1 (limit=2, offset=0) and page 2 (limit=2, offset=2)
+    page_1 = await client.get("/v1/waitlist/notices?limit=2&offset=0", headers=staff_a_headers)
+    page_2 = await client.get("/v1/waitlist/notices?limit=2&offset=2", headers=staff_a_headers)
+
+    assert page_1.status_code == 200
+    assert page_2.status_code == 200
+    body_1 = page_1.json()
+    body_2 = page_2.json()
+
+    assert body_1["total"] == 3
+    assert body_2["total"] == 3
+    fetched_ids = [i["id"] for i in body_1["items"]] + [i["id"] for i in body_2["items"]]
+    assert fetched_ids == notifiable_ids
+    assert removed_id not in fetched_ids
+
+    # Notify on IN_QUEUE returns 409 and does not set notified_at
+    bad_notify = await client.post(f"/v1/waitlist/{in_queue_id}/notify", headers=staff_a_headers)
+    assert bad_notify.status_code == 409
+
+    # Notify by wrong org returns 404; notify by ROOT returns 403
+    wrong_org_notify = await client.post(
+        f"/v1/waitlist/{notifiable_ids[0]}/notify",
+        headers=org_b["owner_headers"],
+    )
+    assert wrong_org_notify.status_code == 404
+
+    root_notify = await client.post(
+        f"/v1/waitlist/{notifiable_ids[0]}/notify",
+        headers=root_headers,
+    )
+    assert root_notify.status_code == 403
+
+    # Valid notify sets notified_at and preserves it on second call; entry disappears from notices list
+    t0 = datetime(2026, 12, 31, 12, 0, 0)
+    t1 = datetime(2026, 12, 31, 12, 10, 0)
+
+    with patch.object(waitlist_service, "datetime") as mock_dt:
+        mock_dt.now.return_value = t0.replace(tzinfo=timezone.utc)
+        first_notify = await client.post(
+            f"/v1/waitlist/{notifiable_ids[0]}/notify",
+            headers=staff_a_headers,
+        )
+
+    assert first_notify.status_code == 200
+    first_notified_at = first_notify.json()["notified_at"]
+    assert first_notified_at == t0.isoformat()
+
+    with patch.object(waitlist_service, "datetime") as mock_dt:
+        mock_dt.now.return_value = t1.replace(tzinfo=timezone.utc)
+        second_notify = await client.post(
+            f"/v1/waitlist/{notifiable_ids[0]}/notify",
+            headers=staff_a_headers,
+        )
+
+    assert second_notify.status_code == 200
+    assert second_notify.json()["notified_at"] == first_notified_at
+
+    after_list = await client.get("/v1/waitlist/notices", headers=staff_a_headers)
+    assert after_list.json()["total"] == 2
+    assert [i["id"] for i in after_list.json()["items"]] == notifiable_ids[1:]
+
+@pytest.mark.asyncio
+async def test_panel_get_endpoints_enforce_permissions_tenant_isolation_and_professional_filter(client):
+    """
+    Verifies for GET /v1/waitlist/offers, /queues, and /notices:
+    - ROOT receives 403 on all three read endpoints.
+    - Multi-tenant isolation: Org A never sees Org B's queues or notices.
+    - Query parameter `professional_id` filters /offers and /queues accurately.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    org_a = await setup_org_with_owner(client, root_headers)
+    org_b = await setup_org_with_owner(client, root_headers)
+
+    # ROOT receives 403 on all 3 GET endpoints
+    for endpoint in ("/v1/waitlist/offers", "/v1/waitlist/queues", "/v1/waitlist/notices"):
+        root_resp = await client.get(endpoint, headers=root_headers)
+        assert root_resp.status_code == 403
+
+    # Seed 2 professionals in Org A and 1 in Org B
+    seeded_a1 = await _seed_waitlist_fixtures(org_a["org"]["id"])
+    seeded_a2 = await _seed_waitlist_fixtures(org_a["org"]["id"])
+    seeded_b = await _seed_waitlist_fixtures(org_b["org"]["id"])
+
+    fixed_now = datetime(2026, 12, 31, 10, 0, 0)
+    slot = datetime(2026, 12, 31, 18, 0, 0)
+
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status, exit_reason, joined_at, expires_at
+                )
+                VALUES
+                    -- Offers in Org A (prof 1 and prof 2)
+                    (:org_a, :prof_a1, :slot, :cust_a1, 'OFFERED', NULL, :joined, :exp),
+                    (:org_a, :prof_a2, :slot, :cust_a2, 'OFFERED', NULL, :joined, :exp),
+                    -- Queues in Org A (prof 1 and prof 2) + Org B
+                    (:org_a, :prof_a1, :slot, :cust_a2, 'IN_QUEUE', NULL, :joined, NULL),
+                    (:org_a, :prof_a2, :slot, :cust_a1, 'IN_QUEUE', NULL, :joined, NULL),
+                    (:org_b, :prof_b, :slot, :cust_b, 'IN_QUEUE', NULL, :joined, NULL),
+                    -- Notices in Org A and Org B
+                    (:org_a, :prof_a1, :slot, :cust_a1, 'CLOSED', 'SLOT_BOOKED', :joined, NULL),
+                    (:org_b, :prof_b, :slot, :cust_b, 'CLOSED', 'SLOT_BOOKED', :joined, NULL)
+                """
+            ),
+            {
+                "org_a": org_a["org"]["id"],
+                "prof_a1": seeded_a1["professional_id"],
+                "cust_a1": seeded_a1["customer_id"],
+                "prof_a2": seeded_a2["professional_id"],
+                "cust_a2": seeded_a2["customer_id"],
+                "org_b": org_b["org"]["id"],
+                "prof_b": seeded_b["professional_id"],
+                "cust_b": seeded_b["customer_id"],
+                "slot": slot,
+                "joined": fixed_now - timedelta(hours=1),
+                "exp": fixed_now + timedelta(minutes=10),
+            },
+        )
+
+    # Filter `professional_id` on /offers
+    with patch.object(waitlist_service, "datetime") as mock_dt:
+        mock_dt.now.return_value = fixed_now.replace(tzinfo=timezone.utc)
+        offers_all = await client.get("/v1/waitlist/offers", headers=org_a["owner_headers"])
+        offers_p1 = await client.get(
+            f"/v1/waitlist/offers?professional_id={seeded_a1['professional_id']}",
+            headers=org_a["owner_headers"],
+        )
+
+    assert len(offers_all.json()) == 2
+    assert len(offers_p1.json()) == 1
+    assert offers_p1.json()[0]["professional_id"] == seeded_a1["professional_id"]
+
+    # Tenant isolation + `professional_id` filter on /queues
+    queues_all_a = await client.get("/v1/waitlist/queues", headers=org_a["owner_headers"])
+    queues_p2_a = await client.get(
+        f"/v1/waitlist/queues?professional_id={seeded_a2['professional_id']}",
+        headers=org_a["owner_headers"],
+    )
+
+    assert len(queues_all_a.json()) == 2
+    assert all(q["org_id"] == org_a["org"]["id"] for q in queues_all_a.json())
+    assert len(queues_p2_a.json()) == 1
+    assert queues_p2_a.json()[0]["professional_id"] == seeded_a2["professional_id"]
+
+    # Tenant isolation on /notices
+    notices_a = await client.get("/v1/waitlist/notices", headers=org_a["owner_headers"])
+    assert notices_a.status_code == 200
+    assert notices_a.json()["total"] == 1
+    assert notices_a.json()["items"][0]["org_id"] == org_a["org"]["id"]

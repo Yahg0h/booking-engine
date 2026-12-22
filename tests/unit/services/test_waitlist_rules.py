@@ -8,10 +8,13 @@ from app.api.v1.services.waitlist_rules import (
     build_new_waitlist_entry,
     build_waitlist_entry_removal,
     build_waitlist_offer,
+    compute_offer_seconds_remaining,
+    compute_queue_positions,
     resolve_offer_expiration,
     resolve_slot_status,
     select_next_eligible_entry,
     validate_offer_confirmation,
+    validate_waitlist_notice_mark,
 )
 
 # ==========================================
@@ -921,3 +924,57 @@ def test_validate_offer_confirmation_precedence_overlaps(
             now=now,
         )
     assert exc_info.value.code == expected_code
+
+# ==========================================
+# Tests for Panel & Notice Pure Rules
+# ==========================================
+
+def test_compute_offer_seconds_remaining():
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    assert compute_offer_seconds_remaining(now + timedelta(seconds=95), now) == 95
+    assert compute_offer_seconds_remaining(now, now) == 0
+    assert compute_offer_seconds_remaining(now - timedelta(seconds=10), now) == 0
+
+
+def test_compute_queue_positions_includes_cooldown_and_ignores_non_in_queue():
+    now = datetime(2026, 12, 16, 10, 0, 0)
+    entries = [
+        {"id": 10, "status": "CLOSED", "joined_at": now - timedelta(hours=3), "next_offer_at": None},
+        {"id": 20, "status": "IN_QUEUE", "joined_at": now - timedelta(hours=2), "next_offer_at": now + timedelta(minutes=2)},
+        {"id": 30, "status": "IN_QUEUE", "joined_at": now - timedelta(hours=1), "next_offer_at": None},
+    ]
+
+    positioned = compute_queue_positions(entries, now)
+    assert [e["id"] for e in positioned] == [20, 30]
+    assert positioned[0]["position"] == 1
+    assert positioned[0]["in_cooldown"] is True
+    assert positioned[1]["position"] == 2
+    assert positioned[1]["in_cooldown"] is False
+
+
+@pytest.mark.parametrize(
+    ("status", "exit_reason"),
+    [
+        ("CLOSED", "SLOT_BOOKED"),
+        ("CANCELLED", "SCHEDULE_CANCELLED"),
+        ("CANCELLED", "MAX_ATTEMPTS_REACHED"),
+        ("CANCELLED", "MAX_UNVIEWED_REACHED"),
+    ],
+)
+def test_validate_waitlist_notice_mark_valid(status, exit_reason):
+    validate_waitlist_notice_mark({"status": status, "exit_reason": exit_reason})
+
+
+@pytest.mark.parametrize(
+    ("status", "exit_reason"),
+    [
+        ("IN_QUEUE", None),
+        ("OFFERED", None),
+        ("CONFIRMED", "CONFIRMED"),
+        ("CANCELLED", "REMOVED_BY_ORGANIZATION"),
+    ],
+)
+def test_validate_waitlist_notice_mark_invalid_raises_409(status, exit_reason):
+    with pytest.raises(WaitlistRuleError) as exc_info:
+        validate_waitlist_notice_mark({"status": status, "exit_reason": exit_reason})
+    assert exc_info.value.code == "ENTRY_NOT_NOTIFIABLE"
