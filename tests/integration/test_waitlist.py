@@ -3,6 +3,7 @@ Integration tests for /v1/waitlist routes.
 """
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -2407,6 +2408,32 @@ async def test_expire_overdue_offers_chains_offer_to_next_eligible_customer(clie
     assert rows[seeded_2["customer_id"]]["status"] == "OFFERED"
     assert rows[seeded_2["customer_id"]]["expires_at"] is not None
 
+    async with db_module.engine.connect() as conn:
+        offer_audit_q = await conn.execute(
+            text(
+                """
+                SELECT actor_user_id, action, entity_type, entity_id, metadata
+                FROM audit_logs
+                WHERE organization_id = :org_id
+                  AND action = 'OFFER'
+                  AND entity_type = 'WAITLIST_ENTRY'
+                ORDER BY id DESC LIMIT 1
+                """
+            ),
+            {"org_id": data["org"]["id"]},
+        )
+        offer_audit = offer_audit_q.mappings().one_or_none()
+
+    assert offer_audit is not None
+    assert offer_audit["actor_user_id"] is None
+    offer_meta = (
+        json.loads(offer_audit["metadata"])
+        if isinstance(offer_audit["metadata"], str)
+        else offer_audit["metadata"]
+    )
+    assert offer_meta["source"] == "system"
+    assert offer_meta["trigger"] == "offer_expired"
+
 @pytest.mark.asyncio
 async def test_blackout_approval_cancels_overlapping_active_entries_and_confirm_returns_422(client):
     root = await api_register_root(client)
@@ -3175,3 +3202,136 @@ async def test_panel_get_endpoints_enforce_permissions_tenant_isolation_and_prof
     assert notices_a.status_code == 200
     assert notices_a.json()["total"] == 1
     assert notices_a.json()["items"][0]["org_id"] == org_a["org"]["id"]
+
+# ==========================================
+# Tests for Audit Trail Verification
+# ==========================================
+
+@pytest.mark.asyncio
+async def test_audit_logs_for_remove_decline_with_chain_and_confirm(client):
+    """
+    Verifies exact audit_logs fields (organization_id, actor_user_id,
+    action, entity_type, entity_id, metadata.trigger) for REMOVE, DECLINE (+ chained OFFER),
+    and CONFIRM (+ created APPOINTMENT).
+    """
+    import json
+
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    staff = await api_create_staff(client, data["owner_headers"], org_id)
+    staff_headers = await api_login_headers(client, staff["email"], staff["password"])
+    staff_id = staff["id"]
+
+    seeded_1 = await _seed_waitlist_fixtures(org_id)
+    seeded_2 = await _seed_waitlist_fixtures(org_id)
+    seeded_3 = await _seed_waitlist_fixtures(org_id)
+
+    slot_naive = datetime(2026, 12, 31, 19, 0, 0)
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=org_id,
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    # Create 3 entries for the same slot
+    created_ids = []
+    for s in (seeded_1, seeded_2, seeded_3):
+        resp = await client.post(
+            "/v1/waitlist",
+            json={
+                "professional_id": seeded_1["professional_id"],
+                "customer_id": s["customer_id"],
+                "start_at": "2026-12-31T19:00:00Z",
+            },
+            headers=staff_headers,
+        )
+        assert resp.status_code == 201
+        created_ids.append(resp.json()["id"])
+
+    e1_id, e2_id, e3_id = created_ids
+
+    # REMOVE on e3 -> audit REMOVE with entity_id == e3_id
+    rem_resp = await client.post(f"/v1/waitlist/{e3_id}/remove", headers=staff_headers)
+    assert rem_resp.status_code == 200
+
+    # Free slot and set e1 to OFFERED
+    async with db_module.engine.begin() as conn:
+        await conn.execute(text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"), {"id": appt_id})
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00'
+                WHERE id = :id
+                """
+            ),
+            {"id": e1_id},
+        )
+
+    # DECLINE on e1 -> audit DECLINE (entity_id == e1_id) + chained OFFER (entity_id == e2_id, trigger == 'offer_declined')
+    dec_resp = await client.post(f"/v1/waitlist/{e1_id}/decline", headers=staff_headers)
+    assert dec_resp.status_code == 200
+
+    # CONFIRM on e2 -> audit CONFIRM (entity_id == e2_id) + CREATE APPOINTMENT
+    conf_resp = await client.post(
+        f"/v1/waitlist/{e2_id}/confirm",
+        json={"procedure_id": seeded_1["procedure_id"]},
+        headers=staff_headers,
+    )
+    assert conf_resp.status_code == 201
+    new_appt_id = conf_resp.json()["appointment"]["id"]
+
+    async with db_module.engine.connect() as conn:
+        logs_q = await conn.execute(
+            text(
+                """
+                SELECT organization_id, actor_user_id, action, entity_type, entity_id, metadata
+                FROM audit_logs
+                WHERE organization_id = :org_id
+                ORDER BY id ASC
+                """
+            ),
+            {"org_id": org_id},
+        )
+        logs = [dict(r) for r in logs_q.mappings().all()]
+
+    def _find_log(action: str, entity_type: str, entity_id: int) -> dict | None:
+        for row in logs:
+            if (
+                row["action"] == action
+                and row["entity_type"] == entity_type
+                and int(row["entity_id"]) == entity_id
+            ):
+                return row
+        return None
+
+    remove_log = _find_log("REMOVE", "WAITLIST_ENTRY", e3_id)
+    assert remove_log is not None
+    assert remove_log["actor_user_id"] == staff_id
+
+    decline_log = _find_log("DECLINE", "WAITLIST_ENTRY", e1_id)
+    assert decline_log is not None
+    assert decline_log["actor_user_id"] == staff_id
+
+    chained_offer_log = _find_log("OFFER", "WAITLIST_ENTRY", e2_id)
+    assert chained_offer_log is not None
+    assert chained_offer_log["actor_user_id"] == staff_id
+    meta = (
+        json.loads(chained_offer_log["metadata"])
+        if isinstance(chained_offer_log["metadata"], str)
+        else chained_offer_log["metadata"]
+    )
+    assert meta["trigger"] == "offer_declined"
+    assert meta["declined_entry_id"] == e1_id
+
+    confirm_log = _find_log("CONFIRM", "WAITLIST_ENTRY", e2_id)
+    assert confirm_log is not None
+    assert confirm_log["actor_user_id"] == staff_id
+
+    appt_create_log = _find_log("CREATE", "APPOINTMENT", new_appt_id)
+    assert appt_create_log is not None
+    assert appt_create_log["actor_user_id"] == staff_id
