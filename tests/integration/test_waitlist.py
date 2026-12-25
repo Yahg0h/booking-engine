@@ -3335,3 +3335,459 @@ async def test_audit_logs_for_remove_decline_with_chain_and_confirm(client):
     appt_create_log = _find_log("CREATE", "APPOINTMENT", new_appt_id)
     assert appt_create_log is not None
     assert appt_create_log["actor_user_id"] == staff_id
+
+# ==========================================
+# End-to-End & Concurrency Tests
+# ==========================================
+
+@pytest.mark.asyncio
+async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(client):
+    """
+    Full lifecycle:
+    - Slot booked + 3 customers (A, B, C) in queue ordered by joined_at.
+    - Cancel appointment -> A receives OFFERED.
+    - A expires (unviewed) -> A returns to IN_QUEUE with cooldown & unseen_expirations=1,
+      and B immediately receives OFFERED.
+    - B confirms -> B becomes CONFIRMED, A and C are closed with SLOT_BOOKED,
+      1 SCHEDULED appointment exists for B, and slot has 0 active queue entries.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    seeded_a = await _seed_waitlist_fixtures(org_id)
+    seeded_b = await _seed_waitlist_fixtures(org_id)
+    seeded_c = await _seed_waitlist_fixtures(org_id)
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=20)
+    slot_naive = slot_utc.replace(tzinfo=None)
+
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=org_id,
+        professional_id=seeded_a["professional_id"],
+        procedure_id=seeded_a["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    # Enqueue A, B, C in deterministic joined_at order
+    entry_ids = []
+    for idx, s in enumerate((seeded_a, seeded_b, seeded_c)):
+        resp = await client.post(
+            "/v1/waitlist",
+            json={
+                "professional_id": seeded_a["professional_id"],
+                "customer_id": s["customer_id"],
+                "start_at": slot_utc.isoformat(),
+            },
+            headers=data["owner_headers"],
+        )
+        assert resp.status_code == 201
+        eid = resp.json()["id"]
+        entry_ids.append(eid)
+        async with db_module.engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE waitlist_entries SET joined_at = :j WHERE id = :id"),
+                {"j": slot_naive - timedelta(hours=5 - idx), "id": eid},
+            )
+
+    id_a, id_b, id_c = entry_ids
+
+    # Step 1: Cancel initial appointment -> A gets OFFERED
+    cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+    assert cancel_resp.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        st_q = await conn.execute(
+            text("SELECT id, status FROM waitlist_entries WHERE id IN (:a, :b, :c)"),
+            {"a": id_a, "b": id_b, "c": id_c},
+        )
+        statuses_step1 = {r["id"]: r["status"] for r in st_q.mappings().all()}
+    assert statuses_step1 == {id_a: "OFFERED", id_b: "IN_QUEUE", id_c: "IN_QUEUE"}
+
+    # Step 2: Force A to expire at an isolated historical timestamp (2015-06-10)
+    # so expire_overdue_offers never picks up rows from other tests regardless of real clock
+    exp_now = datetime(2015, 6, 10, 10, 0, 0)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE waitlist_entries SET expires_at = :past WHERE id = :id"),
+            {"past": exp_now - timedelta(minutes=1), "id": id_a},
+        )
+
+    exp_summary = await waitlist_service.expire_overdue_offers(
+        now=exp_now,
+        db_engine=db_module.engine,
+    )
+    assert exp_summary["processed"] == 1
+    assert exp_summary["offers_sent"] == 1
+
+    # Advance B's newly created offer expiration to current real UTC+15m so Step 3 confirm succeeds
+    future_exp = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=15)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE waitlist_entries SET expires_at = :future WHERE id = :id"),
+            {"future": future_exp, "id": id_b},
+        )
+
+    async with db_module.engine.connect() as conn:
+        st2_q = await conn.execute(
+            text("SELECT id, status, unseen_expirations FROM waitlist_entries WHERE id IN (:a, :b, :c)"),
+            {"a": id_a, "b": id_b, "c": id_c},
+        )
+        rows_step2 = {r["id"]: dict(r) for r in st2_q.mappings().all()}
+    assert rows_step2[id_a]["status"] == "IN_QUEUE"
+    assert rows_step2[id_a]["unseen_expirations"] == 1
+    assert rows_step2[id_b]["status"] == "OFFERED"
+    assert rows_step2[id_c]["status"] == "IN_QUEUE"
+
+    # Step 3: Confirm B -> B becomes CONFIRMED, A and C become CLOSED (SLOT_BOOKED)
+    confirm_resp = await client.post(
+        f"/v1/waitlist/{id_b}/confirm",
+        json={"procedure_id": seeded_a["procedure_id"]},
+        headers=data["owner_headers"],
+    )
+    assert confirm_resp.status_code == 201
+
+    async with db_module.engine.connect() as conn:
+        final_q = await conn.execute(
+            text("SELECT id, status, exit_reason FROM waitlist_entries WHERE id IN (:a, :b, :c)"),
+            {"a": id_a, "b": id_b, "c": id_c},
+        )
+        final_rows = {r["id"]: dict(r) for r in final_q.mappings().all()}
+
+        appt_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM appointments
+                WHERE organization_id = :org_id
+                  AND professional_id = :prof_id
+                  AND customer_id = :cust_b
+                  AND start_at = :slot
+                  AND status = 'SCHEDULED'
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": seeded_a["professional_id"],
+                "cust_b": seeded_b["customer_id"],
+                "slot": slot_naive,
+            },
+        )
+        b_appt_count = appt_q.scalar()
+
+    assert final_rows[id_b]["status"] == "CONFIRMED"
+    assert final_rows[id_b]["exit_reason"] == "CONFIRMED"
+    assert final_rows[id_a]["status"] == "CLOSED"
+    assert final_rows[id_a]["exit_reason"] == "SLOT_BOOKED"
+    assert final_rows[id_c]["status"] == "CLOSED"
+    assert final_rows[id_c]["exit_reason"] == "SLOT_BOOKED"
+    assert b_appt_count == 1
+    assert resolve_slot_status(list(final_rows.values()), has_appointment=True) == SlotState.CONFIRMED
+
+
+@pytest.mark.asyncio
+async def test_same_customer_in_two_different_slots_operates_independently(client):
+    """
+    The same customer joins the waitlist for two distinct time slots.
+    Cancelling the first slot offers only that slot; cancelling the second slot
+    later offers the second slot independently without affecting the first.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    seeded = await _seed_waitlist_fixtures(org_id)
+
+    slot_1_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=21)
+    slot_2_utc = slot_1_utc + timedelta(hours=2)
+
+    appt_1_id = await _occupy_slot_with_other_customer(
+        org_id=org_id,
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_1_utc.replace(tzinfo=None),
+    )
+    appt_2_id = await _occupy_slot_with_other_customer(
+        org_id=org_id,
+        professional_id=seeded["professional_id"],
+        procedure_id=seeded["procedure_id"],
+        start_at_naive=slot_2_utc.replace(tzinfo=None),
+    )
+
+    # Same customer joins both slots -> both succeed (201)
+    w1 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": slot_1_utc.isoformat(),
+        },
+        headers=data["owner_headers"],
+    )
+    w2 = await client.post(
+        "/v1/waitlist",
+        json={
+            "professional_id": seeded["professional_id"],
+            "customer_id": seeded["customer_id"],
+            "start_at": slot_2_utc.isoformat(),
+        },
+        headers=data["owner_headers"],
+    )
+    assert w1.status_code == 201
+    assert w2.status_code == 201
+    entry_1_id = w1.json()["id"]
+    entry_2_id = w2.json()["id"]
+
+    # Cancel appointment 1 -> only entry 1 becomes OFFERED; entry 2 stays IN_QUEUE
+    c1 = await client.delete(f"/v1/appointments/{appt_1_id}", headers=data["owner_headers"])
+    assert c1.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        q1 = await conn.execute(
+            text("SELECT id, status, expires_at FROM waitlist_entries WHERE id IN (:e1, :e2)"),
+            {"e1": entry_1_id, "e2": entry_2_id},
+        )
+        after_c1 = {r["id"]: dict(r) for r in q1.mappings().all()}
+
+    assert after_c1[entry_1_id]["status"] == "OFFERED"
+    assert after_c1[entry_2_id]["status"] == "IN_QUEUE"
+    entry_1_original_expires = after_c1[entry_1_id]["expires_at"]
+
+    # Cancel appointment 2 -> entry 2 becomes OFFERED; entry 1 remains untouched
+    c2 = await client.delete(f"/v1/appointments/{appt_2_id}", headers=data["owner_headers"])
+    assert c2.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        q2 = await conn.execute(
+            text("SELECT id, status, expires_at FROM waitlist_entries WHERE id IN (:e1, :e2)"),
+            {"e1": entry_1_id, "e2": entry_2_id},
+        )
+        after_c2 = {r["id"]: dict(r) for r in q2.mappings().all()}
+
+    assert after_c2[entry_1_id]["status"] == "OFFERED"
+    assert after_c2[entry_1_id]["expires_at"] == entry_1_original_expires
+    assert after_c2[entry_2_id]["status"] == "OFFERED"
+    assert after_c2[entry_2_id]["expires_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cancellations_on_same_slot_legacy_duplicate_appointments_single_offer(client):
+    """
+    Legacy duplicate appointments case: Concurrent DELETE calls on the same
+    appointment and a legacy second appointment on the same slot never produce more than
+    one active OFFERED entry for that slot.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    seeded_1 = await _seed_waitlist_fixtures(org_id)
+    seeded_2 = await _seed_waitlist_fixtures(org_id)
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=22)
+    slot_naive = slot_utc.replace(tzinfo=None)
+
+    appt_1_id = await _occupy_slot_with_other_customer(
+        org_id=org_id,
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+    appt_2_id = await _occupy_slot_with_other_customer(
+        org_id=org_id,
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    for s in (seeded_1, seeded_2):
+        r = await client.post(
+            "/v1/waitlist",
+            json={
+                "professional_id": seeded_1["professional_id"],
+                "customer_id": s["customer_id"],
+                "start_at": slot_utc.isoformat(),
+            },
+            headers=data["owner_headers"],
+        )
+        assert r.status_code == 201
+
+    # Fire concurrent cancellations (including duplicate cancel on appt_1 and parallel cancel on appt_2)
+    results = await asyncio.gather(
+        client.delete(f"/v1/appointments/{appt_1_id}", headers=data["owner_headers"]),
+        client.delete(f"/v1/appointments/{appt_1_id}", headers=data["owner_headers"]),
+        client.delete(f"/v1/appointments/{appt_2_id}", headers=data["owner_headers"]),
+    )
+    assert all(res.status_code == 200 for res in results)
+
+    async with db_module.engine.connect() as conn:
+        offered_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM waitlist_entries
+                WHERE org_id = :org_id
+                  AND professional_id = :prof_id
+                  AND start_at = :slot
+                  AND status = 'OFFERED'
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": seeded_1["professional_id"],
+                "slot": slot_naive,
+            },
+        )
+        assert offered_q.scalar() == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_appointment_cancellation_and_offer_decline_single_active_offer(client):
+    """
+    Realistic race: An active OFFERED entry (customer 1) is declined at the
+    exact same moment an appointment on the same slot is cancelled, with customer 2 and
+    customer 3 waiting in IN_QUEUE. `lock_professional` + `FOR UPDATE` serialize both
+    transactions so at most one OFFERED entry exists for the slot afterward.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    seeded_1 = await _seed_waitlist_fixtures(org_id)
+    seeded_2 = await _seed_waitlist_fixtures(org_id)
+    seeded_3 = await _seed_waitlist_fixtures(org_id)
+
+    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=23)
+    slot_naive = slot_utc.replace(tzinfo=None)
+
+    appt_id = await _occupy_slot_with_other_customer(
+        org_id=org_id,
+        professional_id=seeded_1["professional_id"],
+        procedure_id=seeded_1["procedure_id"],
+        start_at_naive=slot_naive,
+    )
+
+    entry_ids = []
+    for s in (seeded_1, seeded_2, seeded_3):
+        r = await client.post(
+            "/v1/waitlist",
+            json={
+                "professional_id": seeded_1["professional_id"],
+                "customer_id": s["customer_id"],
+                "start_at": slot_utc.isoformat(),
+            },
+            headers=data["owner_headers"],
+        )
+        assert r.status_code == 201
+        entry_ids.append(r.json()["id"])
+
+    e1_id, _, _ = entry_ids
+
+    # Put e1 into OFFERED state while appt_id is still SCHEDULED
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                UPDATE waitlist_entries
+                SET status = 'OFFERED', expires_at = '2099-01-01 00:00:00'
+                WHERE id = :id
+                """
+            ),
+            {"id": e1_id},
+        )
+
+    cancel_resp, decline_resp = await asyncio.gather(
+        client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"]),
+        client.post(f"/v1/waitlist/{e1_id}/decline", headers=data["owner_headers"]),
+    )
+
+    assert cancel_resp.status_code == 200
+    assert decline_resp.status_code == 200
+
+    async with db_module.engine.connect() as conn:
+        offered_q = await conn.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM waitlist_entries
+                WHERE org_id = :org_id
+                  AND professional_id = :prof_id
+                  AND start_at = :slot
+                  AND status = 'OFFERED'
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": seeded_1["professional_id"],
+                "slot": slot_naive,
+            },
+        )
+        assert offered_q.scalar() == 1
+
+@pytest.mark.asyncio
+async def test_unviewed_expiration_at_limit_cancels_with_max_unviewed_reached_and_frees_slot(client):
+    """
+    An OFFERED entry with viewed_at=None and unseen_expirations == max_attempts - 1
+    expires -> transitions to CANCELLED with exit_reason='MAX_UNVIEWED_REACHED',
+    attempts stays 0, and the slot returns to FREE when no other active entries remain.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    seeded = await _seed_waitlist_fixtures(org_id)
+    now = datetime(2015, 6, 16, 10, 0, 0)
+    slot = datetime(2026, 12, 31, 22, 0, 0)
+
+    # Default waitlist_max_attempts is 3 -> seed unseen_expirations = 2, attempts = 0, viewed_at = NULL
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status,
+                    joined_at, expires_at, viewed_at, attempts, unseen_expirations
+                )
+                VALUES (
+                    :org_id, :prof_id, :slot, :cust_id, 'OFFERED',
+                    :joined, :past, NULL, 0, 2
+                )
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": seeded["professional_id"],
+                "slot": slot,
+                "cust_id": seeded["customer_id"],
+                "joined": now - timedelta(hours=3),
+                "past": now - timedelta(minutes=1),
+            },
+        )
+        eq = await conn.execute(
+            text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+            {"org_id": org_id},
+        )
+        entry_id = eq.scalar()
+
+    summary = await waitlist_service.expire_overdue_offers(
+        now=now,
+        db_engine=db_module.engine,
+    )
+    assert summary == {"processed": 1, "offers_sent": 0, "errors": 0}
+
+    async with db_module.engine.connect() as conn:
+        slot_q = await conn.execute(
+            text("SELECT * FROM waitlist_entries WHERE id = :id"),
+            {"id": entry_id},
+        )
+        entry_row = dict(slot_q.mappings().one())
+
+    assert entry_row["status"] == "CANCELLED"
+    assert entry_row["exit_reason"] == "MAX_UNVIEWED_REACHED"
+    assert entry_row["attempts"] == 0
+    assert entry_row["unseen_expirations"] == 3
+    assert entry_row["viewed_at"] is None
+    assert entry_row["expires_at"] is None
+    assert resolve_slot_status([entry_row]) == SlotState.FREE
