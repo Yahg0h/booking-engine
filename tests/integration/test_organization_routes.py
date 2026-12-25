@@ -160,6 +160,31 @@ async def test_update_organization_as_staff_returns_403(client):
 
 
 @pytest.mark.asyncio
+async def test_patch_organization_settings_as_staff_returns_403(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    staff = await api_create_staff(client, data["owner_headers"], data["org"]["id"])
+    staff_headers = await api_login_headers(client, staff["email"], staff["password"])
+    settings_url = f"/v1/organizations/{data['org']['id']}/settings"
+
+    response = await client.patch(
+        settings_url,
+        json={"waitlist_max_attempts": 1},
+        headers=staff_headers,
+    )
+
+    assert response.status_code == 403
+
+    settings_response = await client.get(
+        settings_url,
+        headers=data["owner_headers"],
+    )
+    assert settings_response.status_code == 200
+    assert settings_response.json()["waitlist_max_attempts"] == 3
+
+
+@pytest.mark.asyncio
 async def test_update_organization_not_found_returns_404(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
@@ -208,6 +233,9 @@ async def test_get_organization_settings_returns_defaults(client):
     assert response.status_code == 200
     assert response.json()["operating_weekdays"] == [1, 2, 3, 4, 5, 6, 7]
     assert response.json()["cancellation_buffer_hours"] == 24
+    assert response.json()["waitlist_max_attempts"] == 3
+    assert response.json()["waitlist_offer_minutes"] == 13
+    assert response.json()["waitlist_cooldown_minutes"] == 2
 
 
 @pytest.mark.asyncio
@@ -231,3 +259,70 @@ async def test_patch_organization_settings_updates_weekdays_and_buffer(client):
     assert settings_response.status_code == 200
     assert settings_response.json()["operating_weekdays"] == [1, 2, 3, 4, 5]
     assert settings_response.json()["cancellation_buffer_hours"] == 48
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value", "expected_status", "expected_value"),
+    [
+        ("waitlist_max_attempts", 1, 200, 1),
+        ("waitlist_max_attempts", 3, 200, 3),
+        ("waitlist_max_attempts", 0, 422, 3),
+        ("waitlist_max_attempts", 4, 422, 3),
+        ("waitlist_offer_minutes", 10, 200, 10),
+        ("waitlist_offer_minutes", 15, 200, 15),
+        ("waitlist_offer_minutes", 9, 422, 13),
+        ("waitlist_offer_minutes", 16, 422, 13),
+        ("waitlist_cooldown_minutes", 1, 200, 1),
+        ("waitlist_cooldown_minutes", 3, 200, 3),
+        ("waitlist_cooldown_minutes", 0, 422, 2),
+        ("waitlist_cooldown_minutes", 4, 422, 2),
+    ],
+)
+async def test_patch_organization_settings_validates_waitlist_limits(
+    client, field, value, expected_status, expected_value
+):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    settings_url = f"/v1/organizations/{data['org']['id']}/settings"
+
+    response = await client.patch(
+        settings_url,
+        json={field: value},
+        headers=data["owner_headers"],
+    )
+
+    assert response.status_code == expected_status
+
+    settings_response = await client.get(
+        settings_url,
+        headers=data["owner_headers"],
+    )
+    assert settings_response.status_code == 200
+    assert settings_response.json()[field] == expected_value
+
+
+@pytest.mark.asyncio
+async def test_patch_organization_settings_omits_waitlist_fields(client):
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    settings_url = f"/v1/organizations/{data['org']['id']}/settings"
+
+    response = await client.patch(
+        settings_url,
+        json={"cancellation_buffer_hours": 48},
+        headers=data["owner_headers"],
+    )
+
+    assert response.status_code == 200
+
+    settings_response = await client.get(
+        settings_url,
+        headers=data["owner_headers"],
+    )
+    assert settings_response.status_code == 200
+    assert settings_response.json()["waitlist_max_attempts"] == 3
+    assert settings_response.json()["waitlist_offer_minutes"] == 13
+    assert settings_response.json()["waitlist_cooldown_minutes"] == 2

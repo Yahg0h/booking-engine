@@ -27,3 +27,5 @@ reportlab
 
 alembic
 pymysql
+
+celery

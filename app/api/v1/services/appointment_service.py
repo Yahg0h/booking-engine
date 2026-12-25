@@ -5,11 +5,16 @@ Services for appointment records and business rules.
 from datetime import datetime, timedelta
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.v1.services.cache_service import acquire_lock, release_lock
 from app.api.v1.services.procedure_service import search_procedure_by_id
 from app.api.v1.services.professional_service import search_professional_by_user_id
 from app.api.v1.services.user_service import search_user_by_id
+from app.api.v1.services.waitlist_service import (
+    lock_professional,
+    offer_next_eligible_for_slot,
+)
 from app.database import engine
 
 
@@ -262,21 +267,54 @@ async def appointment_completed(appointment_id: int) -> bool:
 
     return True
 
-async def appointment_canceled(appointment_id: int) -> bool:
+async def appointment_canceled(
+    appointment_id: int,
+    conn: AsyncConnection | None = None,
+) -> bool:
     """
-    Marks an appointment as canceled.
-
-    Args:
-        appointment_id: The ID of the appointment to cancel
-
-    Returns:
-        bool: True when the update is successful
+    Marks an appointment as canceled. Uses an existing connection if provided.
     """
-    async with engine.begin() as conn:
-        status = 'CANCELLED'
-        await conn.execute(text("UPDATE appointments SET status = :status WHERE id = :id"), {"status": status, "id": appointment_id})
+    if conn is not None:
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appointment_id},
+        )
+        return True
+
+    async with engine.begin() as new_conn:
+        await new_conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appointment_id},
+        )
 
     return True
+
+async def cancel_appointment_with_waitlist(
+    *,
+    appointment: dict,
+    offer_minutes: int,
+    now: datetime,
+) -> tuple[bool, dict | None]:
+    """
+    Cancels an appointment and offers the freed slot to the next eligible
+    waitlist entry within a single atomic transaction (Item 5.1).
+
+    Returns (is_canceled, offered_entry_or_none).
+    """
+    async with engine.begin() as conn:
+        await lock_professional(conn, int(appointment["professional_id"]))
+        await appointment_canceled(appointment["id"], conn=conn)
+
+        offered_entry = await offer_next_eligible_for_slot(
+            org_id=int(appointment["organization_id"]),
+            professional_id=int(appointment["professional_id"]),
+            start_at=appointment["start_at"],
+            offer_minutes=offer_minutes,
+            now=now,
+            conn=conn,
+        )
+
+    return True, offered_entry
 
 # Access verification function
 async def check_appointment_access(user_id: int, organization_id: int):

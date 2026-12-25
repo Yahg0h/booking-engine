@@ -10,7 +10,14 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 # ==========================================
 # 1. ENUMS
@@ -104,6 +111,9 @@ class OrganizationSettingsCreate(OrganizationSettingsBase):
 class OrganizationSettingsUpdate(BaseModel):
     operating_weekdays: list[int] | None = Field(default=None)
     cancellation_buffer_hours: int | None = Field(default=None)
+    waitlist_max_attempts: int | None = Field(default=None, ge=1, le=3)
+    waitlist_offer_minutes: int | None = Field(default=None, ge=10, le=15)
+    waitlist_cooldown_minutes: int | None = Field(default=None, ge=1, le=3)
 
     @model_validator(mode="after")
     def validate_operating_weekdays(self) -> "OrganizationSettingsUpdate":
@@ -488,3 +498,24 @@ class AuditLogResponse(AuditLogBase):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+# ==========================================
+# 13. WAITLIST SCHEMAS
+# ==========================================
+
+class WaitlistEntryCreate(BaseModel):
+    professional_id: int
+    customer_id: int
+    start_at: datetime
+
+    @field_validator("start_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+            raise ValueError("start_at must include an explicit timezone offset (e.g. Z or +00:00).")
+        return value
+
+class WaitlistOfferConfirm(BaseModel):
+    procedure_id: int
+    notes: str | None = None

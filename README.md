@@ -4,9 +4,9 @@
 
 
 **A multi-tenant appointment booking REST API built with FastAPI and MySQL.**
-Covers the full lifecycle from organization creation, users, professionals, procedures, customers and appointment management.
+Covers the full lifecycle from organization creation, users, professionals, procedures, customers and appointment management, including a waitlist for fully booked time slots.
 
-[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/)
+[![Python 3.14+](https://img.shields.io/badge/python-3.14+-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-green.svg)](https://fastapi.tiangolo.com/)
 [![MySQL 8.0+](https://img.shields.io/badge/MySQL-8.0+-orange.svg)](https://www.mysql.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
@@ -17,7 +17,7 @@ Covers the full lifecycle from organization creation, users, professionals, proc
 
 ## About
 
-Booking Engine is a backend REST API designed to manage appointment scheduling across multiple independent organizations. Each organization operates with its own professionals, procedures, working hours, and customer base. The system handles availability calculation, blackout periods, cancellation policies, rate limiting, audit logging, and role-based access control — all through a single, structured API.
+Booking Engine is a backend REST API designed to manage appointment scheduling across multiple independent organizations. Each organization operates with its own professionals, procedures, working hours, and customer base. The system handles availability calculation, blackout periods, cancellation policies, waitlist offers for fully booked slots, rate limiting, audit logging, and role-based access control — all through a single, structured API.
 
 ---
 
@@ -25,6 +25,7 @@ Booking Engine is a backend REST API designed to manage appointment scheduling a
 
 - **Multi-tenant architecture** — each organization is fully isolated with its own data and access rules
 - **Dynamic availability engine** — calculates open slots in real time based on working hours, existing appointments, blackouts, and professional buffer times
+- **Waitlist for fully booked slots** — customers can queue for a busy time slot; when an appointment is cancelled, the next eligible customer receives an offer, with expiration, cooldown, and automatic reoffers handled in the background
 - **Role-based access control (RBAC)** — three-tier hierarchy: `ROOT`, `OWNER`, and `STAFF`
 - **Professional blackout management** — professionals can request time-off blocks; owners approve or reject them
 - **Cancellation policy enforcement** — configurable per-organization cancellation buffer (in hours)
@@ -50,6 +51,7 @@ Booking Engine is a backend REST API designed to manage appointment scheduling a
 | ORM / DB Driver | [SQLAlchemy](https://www.sqlalchemy.org/) + [aiomysql](https://github.com/PyMySQL/aiomysql) |
 | Database | MySQL 8.0 |
 | Cache / Locking | Redis |
+| Background jobs | [Celery](https://docs.celeryq.dev/) (Redis as broker) |
 | Authentication | JWT ([PyJWT](https://pyjwt.readthedocs.io/)) |
 | Password Hashing | [Passlib](https://passlib.readthedocs.io/) + Argon2 |
 | Data Validation | [Pydantic v2](https://docs.pydantic.dev/) |
@@ -59,6 +61,7 @@ Booking Engine is a backend REST API designed to manage appointment scheduling a
 | Caching & Locking | [redis-py](https://github.com/redis/redis-py) |
 | Data Analysis | [pandas](https://pandas.pydata.org/) |
 | PDF Generation | [reportlab](https://www.reportlab.com/) |
+| Migrations | [Alembic](https://alembic.sqlalchemy.org/) |
 | Testing | [pytest](https://docs.pytest.org/) + [pytest-asyncio](https://pytest-asyncio.readthedocs.io/) + [httpx](https://www.python-httpx.org/) |
 | Containerization | Docker + Docker Compose |
 | CI | GitHub Actions |
@@ -92,7 +95,8 @@ booking-engine/
 │   │       │   ├── organizations.py
 │   │       │   ├── procedures.py
 │   │       │   ├── professionals.py
-│   │       │   └── users.py
+│   │       │   ├── users.py
+│   │       │   └── waitlist.py     # Waitlist entries, offers, panel reads and notices
 │   │       ├── schemas/
 │   │       │   └── schemas.py      # All Pydantic request/response models
 │   │       └── services/           # Business logic layer
@@ -112,7 +116,13 @@ booking-engine/
 │   │           ├── report_generator.py    # PDF and CSV file generation
 │   │           ├── report_service.py      # Report data queries via pandas
 │   │           ├── statistics_service.py  # Statistics and metrics aggregation
-│   │           └── user_service.py
+│   │           ├── user_service.py
+│   │           ├── waitlist_rules.py      # Pure waitlist rules (no database access)
+│   │           └── waitlist_service.py    # Waitlist transactions and queries
+│   ├── worker/
+│   │   ├── celery_app.py           # Celery application and beat schedule
+│   │   └── tasks/
+│   │       └── waitlist_tasks.py   # Periodic offer expiration task
 │   ├── config.py                   # Environment settings via pydantic-settings
 │   ├── database.py                 # SQLAlchemy async engine setup
 │   ├── logging_config.py           # Structured logging configuration
@@ -126,8 +136,8 @@ booking-engine/
 │       └── ci.yml                  # GitHub Actions CI pipeline
 ├── alembic.ini                     # Alembic configuration (migration tool)
 ├── migrations/                     # Alembic migration scripts (versions/)
-├── schema.sql                      # Baseline schema, applied by the first migration
-├── compose.yaml                    # Docker Compose (API + MySQL + Redis)
+├── schema.sql                      # Baseline schema, read by the first migration (never edited)
+├── compose.yaml                    # Docker Compose (API, worker, beat, MySQL, Redis)
 ├── compose.override.yaml           # Local development only: publishes MySQL and Redis ports
 ├── Dockerfile                      # Production Docker image
 ├── requirements.txt
@@ -141,12 +151,12 @@ booking-engine/
 
 ## Database Schema
 
-The database (`booking_engine`) is built by Alembic migrations in [`migrations/versions/`](migrations/versions). The first migration applies [`schema.sql`](schema.sql), which defines the baseline; later migrations change it. The database contains 11 tables:
+The database (`booking_engine`) is built by Alembic migrations in [`migrations/versions/`](migrations/versions). The first migration applies [`schema.sql`](schema.sql), which defines the baseline; later migrations change it. `schema.sql` is never edited. The database contains 12 tables:
 
 | Table | Description |
 |---|---|
 | `organizations` | Top-level tenant. Defines name, slug, and operating time bounds. |
-| `organization_settings` | Per-organization settings: operating weekdays and cancellation buffer hours. |
+| `organization_settings` | Per-organization settings: operating weekdays, cancellation buffer hours, and the waitlist settings (`waitlist_max_attempts`, `waitlist_offer_minutes`, `waitlist_cooldown_minutes`). |
 | `users` | System users with roles `ROOT`, `OWNER`, or `STAFF`. `ROOT` has no organization. |
 | `professionals` | Service providers linked to a user account and an organization. Stores `buffer_time_minutes`. |
 | `procedures` | Services offered by an organization (name, description, duration, price). |
@@ -155,6 +165,7 @@ The database (`booking_engine`) is built by Alembic migrations in [`migrations/v
 | `blackouts` | Time-off blocks requested by professionals, with approval workflow (`PENDING` → `ACCEPTED`/`REJECTED`). |
 | `customers` | End-users of the booking service, scoped to an organization. |
 | `appointments` | Booked sessions linking a customer, professional, and procedure with a start/end time and status. |
+| `waitlist_entries` | Customers queued for a specific professional and start time. Holds the entry status, offer expiration, attempts, cooldown, and exit reason. |
 | `audit_logs` | Append-only log of all mutations, with actor, entity, old/new values, and IP address. |
 
 **Key relationships:**
@@ -171,6 +182,8 @@ professionals ──< blackouts (1:N)
 professionals ──< appointments (1:N)
 customers     ──< appointments (1:N)
 procedures    ──< appointments (1:N)
+professionals ──< waitlist_entries (1:N)
+customers     ──< waitlist_entries (1:N)
 ```
 
 ### Database Migrations
@@ -189,9 +202,12 @@ alembic revision -m "describe the change"
 ```
 
 Rules:
-- Migrations are forward-only. `downgrade()` is intentionally empty; to revert a change, write a new migration.
+- Migrations are applied forward. `downgrade()` is implemented only where it is needed. For example, the revision that creates `waitlist_entries` (`0bdca53c1f65`) drops the table on downgrade. Other revisions keep an empty `downgrade()` until they are needed. To revert a change that has no downgrade, write a new migration.
 - Never edit a migration that has already been applied to a shared database.
+- Never edit `schema.sql`. It is the baseline read at runtime by the first migration.
 - Migrations run as a separate step (`alembic upgrade head`), never on application startup.
+
+> **Upgrading an existing environment:** the waitlist revisions add columns to `organization_settings` and create `waitlist_entries`. A MySQL data volume created by an older version has no migration history, so run `docker compose down -v` and start again to rebuild the schema from the migrations. This deletes the local database.
 
 ---
 
@@ -293,6 +309,18 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 The API will be available at `http://localhost:8000`.  
 Interactive docs: `http://localhost:8000/docs`
 
+**7. (Optional) Start the waitlist worker and scheduler**
+
+Offer expiration runs as a Celery task. Without these two processes, expired offers are not released automatically. Run them in two separate terminals, from the project root with the virtual environment active:
+
+```bash
+# Worker: consumes the `waitlist` queue
+celery -A app.worker.celery_app:celery_app worker -Q waitlist --loglevel=info
+
+# Scheduler: enqueues the expiration task every minute
+celery -A app.worker.celery_app:celery_app beat --schedule=/tmp/celerybeat-schedule --loglevel=info
+```
+
 ---
 
 ### Option 2: Docker Setup (Recommended)
@@ -328,11 +356,13 @@ REDIS_SECRET_KEY=your_redis_secret
 docker compose up --build
 ```
 
-This will start four services, in this order:
-- `booking_engine_db` — MySQL 8.0, empty on first start
-- `booking_engine_redis` — Redis cache and lock store
-- `booking_engine_migrate` — runs `alembic upgrade head` once and exits. The API only starts after it succeeds.
-- `booking_engine_api` — FastAPI application on port `8000`
+This starts six services:
+- `db` — MySQL 8.0, empty on first start
+- `redis` — Redis cache, lock store, and Celery broker
+- `migrate` — runs `alembic upgrade head` once and exits. The other application services only start after it succeeds.
+- `api` — FastAPI application on port `8000`
+- `worker` — Celery worker consuming the `waitlist` queue (expiration of waitlist offers)
+- `beat` — Celery scheduler that enqueues the expiration task every minute. It only schedules; the worker runs the task.
 
 The Redis service requires a password (`REDIS_PASSWORD`). The `db` and `redis` services are not published to the host by `compose.yaml`; they are reachable only from the other containers on the Compose network.
 
@@ -342,12 +372,18 @@ For local development, `compose.override.yaml` publishes ports `3306` and `6379`
 docker compose -f compose.yaml up -d --build
 ```
 
-The `migrate` container waits for MySQL to pass its health check. The API container waits for the migration to complete successfully, and for MySQL and Redis to pass their health checks.
+The `migrate` container waits for MySQL to pass its health check. The `api`, `worker`, and `beat` containers wait for the migration to complete successfully, and for MySQL and Redis to pass their health checks.
 
 **4. Verify the API is running**
 
 ```bash
 curl http://localhost:8000/health
+```
+
+To confirm the waitlist scheduler and worker are running:
+
+```bash
+docker compose logs -f worker beat
 ```
 
 **Stop the containers:**
@@ -401,12 +437,12 @@ The `api_register_root()` helper in `conftest.py:157` executes `DELETE FROM user
 
 **Risk:** If tests are run against a **production** database, **all ROOT accounts will be permanently removed**.
 
-**How ​​it works:**
+**How it works:**
 1. Attempts to log in using fixed credentials (`root_test_fixed@bookingengine.com` / `rootpass_fixed_123`)
 2. If it receives a 401 (account exists but password differs), it deletes ALL ROOT accounts and recreates the test account
 3. If it receives a 409 (email already registered), it likewise deletes all ROOT accounts and recreates the test account
 
-**How ​​to protect yourself:**
+**How to protect yourself:**
 - Use `.env.test` or a `DATABASE_URL` variable pointing exclusively to a **test** database
 - Never run `pytest` against production connections
 - If accidentally run in production:
@@ -453,8 +489,18 @@ Authentication uses **JWT Bearer tokens**. Obtain a token via `POST /v1/login` a
 | `POST` | `/v1/organizations` | Create an organization | ROOT only |
 | `GET` | `/v1/organizations/{id}` | Get organization details | OWNER / ROOT |
 | `PATCH` | `/v1/organizations/{id}` | Update organization details | OWNER / ROOT |
-| `GET` | `/v1/organizations/{id}/settings` | Get organization settings | OWNER / ROOT |
-| `PATCH` | `/v1/organizations/{id}/settings` | Update organization settings | OWNER / ROOT |
+| `GET` | `/v1/organizations/{id}/settings` | Get organization settings (including waitlist settings) | OWNER / ROOT |
+| `PATCH` | `/v1/organizations/{id}/settings` | Update organization settings (including waitlist settings) | OWNER / ROOT |
+
+Waitlist settings accepted by `PATCH /v1/organizations/{id}/settings`:
+
+| Field | Allowed range | Default |
+|---|---|---|
+| `waitlist_max_attempts` | 1 to 3 | 3 |
+| `waitlist_offer_minutes` | 10 to 15 | 13 |
+| `waitlist_cooldown_minutes` | 1 to 3 | 2 |
+
+Values outside the range are rejected with a validation error (`422`).
 
 ---
 
@@ -481,11 +527,13 @@ Authentication uses **JWT Bearer tokens**. Obtain a token via `POST /v1/login` a
 
 | Method | Endpoint | Description | Access |
 |---|---|---|---|
-| `POST` | `/v1/professionals/{id}/blackouts` | Create a blackout request | Professional (self) |
+| `POST` | `/v1/professionals/{id}/blackouts` | Create a blackout request (status `PENDING`; changes no waitlist entry) | Professional (self) |
 | `GET` | `/v1/professionals/{id}/blackouts` | List blackouts for a professional | OWNER / ROOT |
 | `GET` | `/v1/professionals/blackouts/{id}` | Get a specific blackout | OWNER / ROOT |
-| `POST` | `/v1/blackouts/{id}/approve` | Approve a blackout | OWNER / ROOT |
+| `POST` | `/v1/blackouts/{id}/approve` | Approve a blackout. Accepted blackouts cancel the waitlist entries in their window (see [Waitlist](#waitlist)) | OWNER / ROOT |
 | `POST` | `/v1/blackouts/{id}/reject` | Reject a blackout | OWNER / ROOT |
+
+Only `PENDING` blackouts can be approved or rejected. Approving an already approved or rejected blackout returns `409`, except that a repeated approval of an accepted blackout returns `200` without creating new audit records.
 
 **Professional–Procedure Assignments**
 
@@ -539,7 +587,84 @@ Query parameters: `organization_id`, `professional_id`, `procedure_id`, `date`
 | `GET` | `/v1/appointments` | List appointments with filters | OWNER / STAFF / ROOT |
 | `GET` | `/v1/appointments/{id}` | Get a specific appointment | OWNER / STAFF / ROOT |
 | `PATCH` | `/v1/appointments/{id}` | Update an appointment | OWNER / STAFF / ROOT |
-| `DELETE` | `/v1/appointments/{id}` | Cancel an appointment | OWNER / STAFF / ROOT |
+| `DELETE` | `/v1/appointments/{id}` | Cancel an appointment. If the slot has a waitlist, the next eligible customer receives an offer in the same transaction | OWNER / STAFF / ROOT |
+
+> **Known limitation:** `POST /v1/appointments` (direct booking) does not yet consult the waitlist. A slot that has an active offer or waiting customers can still be booked directly.
+
+---
+
+### Waitlist
+
+The waitlist lets staff queue a customer for a time slot that is already booked. When the booking is cancelled, the first eligible customer in the queue receives an **offer** for that slot. Staff confirm the offer by phone and register it in the system. Customers do not log in and do not receive automatic notifications.
+
+All waitlist routes are operated only by `OWNER` and `STAFF` users of the organization. `ROOT` receives `403` on these routes.
+
+| Method | Endpoint | Description | Success | Rate limit |
+|---|---|---|---|---|
+| `POST` | `/v1/waitlist` | Add a customer to the queue for a professional and start time | `201` | 30/min |
+| `POST` | `/v1/waitlist/{id}/remove` | Remove an `IN_QUEUE` entry (reason `REMOVED_BY_ORGANIZATION`) | `200` | 30/min |
+| `POST` | `/v1/waitlist/{id}/open` | Mark an active offer as viewed (sets `viewed_at` on the first open only) | `200` | 60/min |
+| `POST` | `/v1/waitlist/{id}/decline` | Decline an active offer on behalf of the customer. Counts as an attempt | `200` | 30/min |
+| `POST` | `/v1/waitlist/{id}/confirm` | Confirm an active offer and create the appointment | `201` (`200` on repeat) | 30/min |
+| `POST` | `/v1/waitlist/{id}/notify` | Mark a closed or cancelled entry as notified (idempotent) | `200` | 60/min |
+| `GET` | `/v1/waitlist/offers` | List active offers (`expires_at` in the future), with `seconds_remaining` | `200` | 60/min |
+| `GET` | `/v1/waitlist/queues` | List open queues, with each customer's `position` and `in_cooldown` | `200` | 60/min |
+| `GET` | `/v1/waitlist/notices` | List closed or cancelled entries not yet notified (paginated) | `200` | 60/min |
+
+**Request body: `POST /v1/waitlist`**
+
+```json
+{
+  "professional_id": 1,
+  "customer_id": 2,
+  "start_at": "2026-12-25T10:00:00-03:00"
+}
+```
+
+`start_at` must include a timezone offset. Naive datetimes are rejected with `422`.
+
+**Request body: `POST /v1/waitlist/{id}/confirm`**
+
+```json
+{
+  "procedure_id": 3,
+  "notes": "Confirmed by phone"
+}
+```
+
+The procedure is checked before the offer: it must exist (`404`), belong to the organization (`403`), and be active (`422`). The appointment duration comes from the procedure.
+
+**Query parameters**
+
+- `GET /v1/waitlist/offers` and `GET /v1/waitlist/queues`: `professional_id` (optional).
+- `GET /v1/waitlist/notices`: `limit` (1 to 100, default 50) and `offset` (default 0). The response is `{"items": [...], "total": int, "limit": int, "offset": int}`. Items are ordered by `id`.
+
+**Confirmation responses**
+
+- `201`: the offer was confirmed and an appointment was created. The response contains `entry` and `appointment`.
+- `200`: the same offer was already confirmed and its appointment is still active. No new appointment is created.
+- `422` (`CONFIRM_ENTRY_NOT_OFFERED`): the appointment of an already confirmed offer was later cancelled.
+
+#### Waitlist error responses
+
+| Code | HTTP | When |
+|---|---|---|
+| `SLOT_CANCELLED` | `422` | The schedule was cancelled (blackout approved). Message: `Appointment cancelled.` |
+| `SLOT_IS_FREE` | `422` | Attempt to queue a customer for a slot that is available. Book it directly instead |
+| `CUSTOMER_ALREADY_BOOKED` | `409` | The customer already has an active appointment at that time |
+| `DUPLICATE_ACTIVE_ENTRY` | `409` | The customer already has an `IN_QUEUE` or `OFFERED` entry for that slot |
+| `ENTRY_CURRENTLY_OFFERED` | `422` | Removal attempted on an `OFFERED` entry. Decline the offer first |
+| `ENTRY_NOT_IN_QUEUE` | `409` | Removal attempted on an entry that is no longer in the queue |
+| `ENTRY_NOT_OFFERED` | `409` | `open` or `decline` on an entry that has no active offer |
+| `OFFER_EXPIRED` | `409` | `open` or `decline` after the offer expired |
+| `CONFIRM_ENTRY_NOT_OFFERED` | `422` | `confirm` on an entry that has no active offer |
+| `CONFIRM_OFFER_EXPIRED` | `422` | `confirm` after the offer expired |
+| `SLOT_ALREADY_BOOKED` | `409` | `confirm` while another appointment already occupies the slot |
+| `ENTRY_NOT_NOTIFIABLE` | `409` | `notify` on an entry that is not closed or cancelled with a notifiable reason |
+
+Other responses: `404` when the entry does not exist or belongs to another organization; `403` for `ROOT` and for users of another organization's professional or customer; `422` for an inactive professional or customer.
+
+Note the intentional difference: `open` and `decline` return `409` when the entry is not offered, while `confirm` returns `422`.
 
 ---
 
@@ -574,6 +699,131 @@ Query parameters: `format=pdf\|csv`, `start_date`, `end_date`, `professional_id`
 
 ---
 
+## Waitlist
+
+This section describes the rules the waitlist follows. The API reference is in [Waitlist routes](#waitlist).
+
+### Concepts
+
+- **One queue per exact slot.** Each professional and start time has its own queue.
+- **Position** is the order of `joined_at`. A customer who declines, or whose offer expires without being cancelled, returns to the queue with a new `joined_at` and goes to the end.
+- **Eligible entry:** status `IN_QUEUE`, no active offer on the slot, and `next_offer_at` in the past or empty.
+- **Active offer:** status `OFFERED` with `expires_at` in the future.
+- **Source of truth:** MySQL. Redis is used for the appointment lock and as the Celery broker. Queue state does not depend on Redis.
+
+### Slot states
+
+| State | Meaning |
+|---|---|
+| FREE | No eligible or cooling-down entry in the queue. |
+| BLOCKED | At least one entry is eligible or cooling down, and there is no active offer. |
+| OFFERED | An active offer exists for the slot. |
+| CONFIRMED | A real appointment exists. |
+| CANCELLED | The professional's schedule was cancelled for that time. |
+
+Precedence when several conditions apply: CANCELLED > CONFIRMED > OFFERED > BLOCKED > FREE.
+
+### Entry statuses
+
+| Status | Meaning | Leaves the queue? |
+|---|---|---|
+| `IN_QUEUE` | Waiting for its turn. | No |
+| `OFFERED` | Received an offer that is still within its deadline. | No |
+| `CONFIRMED` | The offer was confirmed and became an appointment. | Yes |
+| `CLOSED` | The slot was booked by another customer. | Yes |
+| `CANCELLED` | The schedule was cancelled, the entry was removed, or a limit was reached. | Yes |
+
+Exit reasons (`exit_reason`): `CONFIRMED`, `SLOT_BOOKED`, `SCHEDULE_CANCELLED`, `REMOVED_BY_ORGANIZATION`, `MAX_ATTEMPTS_REACHED`, `MAX_UNVIEWED_REACHED`.
+
+Entries that leave the queue are kept in the database for history. They are never physically deleted.
+
+### Configuration
+
+Each organization sets three values (see [Organizations](#organizations)):
+
+| Setting | Meaning | Allowed | Default |
+|---|---|---|---|
+| `waitlist_max_attempts` | Attempts (viewed offers that expired or were declined) or unseen expirations before the entry leaves the queue | 1 to 3 | 3 |
+| `waitlist_offer_minutes` | How long an offer stays active | 10 to 15 | 13 |
+| `waitlist_cooldown_minutes` | Wait after an expired or declined offer before the entry can be offered again | 1 to 3 | 2 |
+
+With the default values, the worst case for one entry that is offered, expires, and returns three times is about 43 minutes of blocking: three offers of 13 minutes and two cooldowns of 2 minutes between them.
+
+### Joining the queue
+
+Owners and staff can add a customer when all of these are true:
+- the customer has no appointment at that time;
+- the slot is not cancelled;
+- the customer has no `IN_QUEUE` or `OFFERED` entry for that slot.
+
+A new entry starts as `IN_QUEUE`, with `attempts` = 0 and `unseen_expirations` = 0. A customer can only join a slot that is blocked or offered. A free slot is rejected with `SLOT_IS_FREE`; the customer should be booked directly.
+
+### When an appointment is cancelled
+
+When `DELETE /v1/appointments/{id}` succeeds, in the same transaction:
+1. The first eligible entry, in `joined_at` order, is found. Entries in cooldown are skipped.
+2. If it exists, it becomes `OFFERED`, with `expires_at` = now + `waitlist_offer_minutes`, and `viewed_at` is cleared.
+3. If no entry is eligible, the slot stays BLOCKED while entries are cooling down, and becomes FREE otherwise.
+
+No offer is made while the slot still has an active appointment or an accepted blackout.
+
+### Opening, declining, and confirming an offer
+
+- **Open** (`/open`): records `viewed_at` on the first open. Later opens keep the first timestamp. Opening an expired offer returns `409`.
+- **Decline** (`/decline`): always counts as an attempt, even if the offer was never opened, because the customer answered. The entry follows the same rules as an expired viewed offer: it returns to the end of the queue after the cooldown, or leaves the queue when it reaches `waitlist_max_attempts`. If it returns to the queue, the slot is offered to the next eligible entry in the same transaction.
+- **Confirm** (`/confirm`): creates the appointment and marks the entry `CONFIRMED`. All other `IN_QUEUE` and `OFFERED` entries for the slot become `CLOSED` with `SLOT_BOOKED`. Confirmation fails if the offer expired, was cancelled by a schedule cancellation, or the slot already has an appointment.
+
+### Blackouts and schedule cancellation
+
+When a professional's blackout is **approved**, in the same transaction the waitlist entries that start inside the blackout window (`start_at >= window start` and `start_at < window end`) and are `IN_QUEUE` or `OFFERED` become `CANCELLED` with `SCHEDULE_CANCELLED`. The window is half-open, so an entry that starts exactly at the end of the window is not affected.
+
+Blackouts created by professionals stay `PENDING` and do not change the queue until an owner approves them. Rejecting a blackout does not reopen entries that were already cancelled.
+
+### Expiration task
+
+Offers expire through a periodic Celery task that runs every minute:
+
+- **Scheduler (`beat`)** enqueues `expire_overdue_offers_task`. It only schedules the task.
+- **Worker (`worker`)** runs the task from the `waitlist` queue.
+- Each candidate offer (`OFFERED` with `expires_at` <= now) is processed in its own transaction. The professional row is locked first, the entry is re-read with `FOR UPDATE`, and the expiration is applied only if the entry is still expired.
+- When an offer expires, the next eligible entry in the same slot receives an offer in the same transaction.
+- The task is idempotent: running it twice does not change the result of the second run.
+
+### Concurrency
+
+Every state change uses a conditional `UPDATE` on the expected state, so only one concurrent operation can change a row. Transactions lock the professional row before the slot's waitlist rows, in a fixed order, which avoids deadlocks. Concurrent confirmation and expiration, and concurrent cancellation and decline, have been tested to leave at most one active offer per slot.
+
+### Audit log
+
+Every action that changes the queue is recorded in `audit_logs` with `entity_type` = `WAITLIST_ENTRY`, except as noted:
+
+| Action | Recorded when | Actor |
+|---|---|---|
+| `CREATE` | An entry joins the queue | Staff user |
+| `REMOVE` | An entry is removed by the organization | Staff user |
+| `DECLINE` | An offer is declined | Staff user |
+| `OFFER` | An offer is made after a decline (`trigger` = `offer_declined`), after a cancellation (`trigger` = `appointment_canceled`), or after an expiration (`trigger` = `offer_expired`) | Staff user, or NULL for expirations |
+| `CONFIRM` | An offer is confirmed | Staff user |
+| `CREATE` (`APPOINTMENT`) | The appointment created by a confirmation | Staff user |
+| `CANCEL` | An entry is cancelled by a schedule cancellation (`trigger` = `schedule_cancelled`) | Staff user who approved the blackout |
+| `EXPIRE` | An offer expires by the scheduled task (`metadata.source` = `system`) | NULL (system) |
+
+Not recorded: `open` (viewing an offer) and `notify` (marking a notice as sent).
+
+Audit records are written in the route after the service transaction commits, following the project convention. Expiration records are written by the task inside the same transaction as the change.
+
+### Customer notices
+
+When an entry is closed or cancelled for a reason that the customer should hear about (`SLOT_BOOKED`, `SCHEDULE_CANCELLED`, `MAX_ATTEMPTS_REACHED`, `MAX_UNVIEWED_REACHED`), it appears in `GET /v1/waitlist/notices` until staff call `POST /v1/waitlist/{id}/notify`. Entries removed by the organization or confirmed do not appear. Marking an entry as notified is idempotent: a second call keeps the original `notified_at`.
+
+### Limitations
+
+- The system does not send messages. Staff contact customers by phone and use the routes above to record what happened.
+- Direct booking through `POST /v1/appointments` does not consult the waitlist yet (see the note in [Appointments](#appointments)).
+- Customer notifications are not automatic, so `notified_at` only records what staff reported.
+
+---
+
 ## Architecture
 
 ### How Routes Handle HTTP Errors
@@ -598,6 +848,8 @@ except ValueError as e:
 
 Business rule violations (e.g., double-booking, cancellation policy violations) are raised as `ValueError` inside services and caught in the route, converted to `409 Conflict` or `422 Unprocessable Entity` as appropriate. This keeps HTTP concerns in the route layer and business logic in the service layer.
 
+The waitlist uses a more explicit form: its rules raise `WaitlistRuleError` with a code, and the route maps each code to a status through `WAITLIST_ERROR_STATUS_MAP`. A code that has no mapping raises an error (`500`), so a new rule cannot silently return the wrong status.
+
 ---
 
 ### What Services Do
@@ -611,6 +863,8 @@ Examples of responsibilities:
 - **`audit_service`** — Records every state mutation to `audit_logs`, including actor identity, old and new values, and the requesting IP address.
 - **`permission_service`** — Provides reusable helpers (`is_root`, `is_owner`) consumed by routes to enforce RBAC.
 - **`cache_service`** — Redis utility layer. Provides distributed advisory locks (`acquire_lock` / `release_lock`) via `SET NX EX`, a `@cached(ttl)` decorator for GET route caching, manual `get_cached` / `set_cached` / `delete_cached` helpers, and a batch `invalidate_pattern` function. Includes a custom JSON serializer that handles `datetime`, `Decimal`, pandas `DataFrame` and `Series` objects.
+- **`waitlist_rules`** — Pure functions (no database access) that decide queue outcomes: next eligible entry, expiration and decline results, slot state, entry validation, and offer confirmation. They are tested without a database.
+- **`waitlist_service`** — Runs the waitlist transactions: joining, removing, offering, opening, declining, confirming, expiring, and cancelling entries for a schedule window. Each transaction locks the professional row first.
 
 ---
 
@@ -650,19 +904,22 @@ Booking Engine implements a three-tier role system designed for multi-tenant Saa
 
 #### ROOT
 - **Scope**: Global, no organization
-- **Responsibilities**: 
+- **Responsibilities**:
   - Create and manage Organizations
   - Create OWNER accounts (the only user who can do this)
+  - Change organization settings, including waitlist settings
   - Emergency access and system-level administration
 - **Usage**: Typically one ROOT account per deployment; used only for initial setup and critical operations
 - **Security**: ROOT has unrestricted access—handle credentials carefully in production
+- **Limits**: ROOT cannot operate the waitlist (`403`)
 
 #### OWNER
 - **Scope**: Single organization
 - **Responsibilities**:
   - Manage Staff accounts within the organization
-  - Configure organization settings (operating weekdays, cancellation buffer)
+  - Configure organization settings (operating weekdays, cancellation buffer, waitlist settings)
   - Approve or reject blackouts (staff availability blocks)
+  - Operate the waitlist: add, remove, open, decline, confirm, notify
   - View all appointments, customers, and professionals within the organization
   - Perform administrative tasks (create/update/delete procedures, professionals, customers)
 - **Usage**: One per organization; typically the business administrator
@@ -674,6 +931,7 @@ Booking Engine implements a three-tier role system designed for multi-tenant Saa
   - View own appointments and schedule
   - Create blackouts (pending Owner approval)
   - View customers who have booked with them
+  - Operate the waitlist: add, remove, open, decline, confirm, notify
 - **Usage**: One per professional (e.g., therapist, stylist, consultant)
 - **Permissions**: Limited to own professional data; cannot create other Staff accounts or manage organization-wide settings
 
@@ -724,6 +982,12 @@ Ensures safe retries for critical write operations. The `Idempotent-Key` header 
 - `POST /v1/customers`
 - `POST /v1/professionals/{id}/blackouts`
 - `POST /v1/professionals/{id}/procedures`
+- `POST /v1/waitlist`
+- `POST /v1/waitlist/{id}/remove`
+- `POST /v1/waitlist/{id}/open`
+- `POST /v1/waitlist/{id}/decline`
+- `POST /v1/waitlist/{id}/confirm`
+- `POST /v1/waitlist/{id}/notify`
 - `PATCH /v1/appointments/{id}`
 - `PATCH /v1/customers/{id}`
 - `PATCH /v1/organizations/{id}/settings`
@@ -1023,6 +1287,7 @@ This project implements **soft-delete-only** architecture for data retention, pr
 - **Audit Trail Preserved**: All changes logged in `audit_logs` table indefinitely
 - **Owner Control**: Owners can remove accounts (users, professionals) via soft delete without data destruction
 - **Query Filtering**: GET endpoints exclude inactive records by default; explicit `is_active=false` query required to view deleted data
+- **Waitlist entries**: they are kept after they leave the queue (`CLOSED` or `CANCELLED`), so the history of offers stays available
 
 #### GDPR/CCPA Compliance
 
@@ -1142,6 +1407,8 @@ This project implements **soft-delete-only** architecture for data retention, pr
 
 **Trade-off**: Duplicate logging code across routes; mitigate with shared logging utilities
 
+Exception: the waitlist expiration task is not a route. It writes its audit records inside its own transaction, so the change and its record are committed together.
+
 ---
 
 #### 7. Rate Limiting Strategy
@@ -1154,6 +1421,29 @@ This project implements **soft-delete-only** architecture for data retention, pr
 - Balances security and usability
 
 **Trade-off**: May frustrate legitimate bulk operations; no API key / quota system for power users
+
+---
+
+#### 8. Waitlist State in MySQL, Not Redis
+
+**Decision**: Queue state lives in `waitlist_entries`. Redis is only the Celery broker and the appointment lock store.
+
+**Rationale**:
+- A Redis restart cannot lose queue positions or offers
+- Conditional `UPDATE`s and row locks in MySQL give the same guarantees the rest of the booking flow uses
+- Pure rules (`waitlist_rules.py`) are tested without a database
+
+**Trade-off**: Each queue change needs a database transaction, and the expiration task has to run on a schedule (every minute), so an offer can stay active up to about one minute past its deadline.
+
+---
+
+#### 9. Decline Counts as an Attempt
+
+**Decision**: When a customer declines an offer by phone, the decline counts as an attempt even if the offer was never opened.
+
+**Rationale**:
+- The customer gave an answer, so the entry should not wait for a timeout
+- Keeps the rule simple: a viewed offer that ends without a confirmation is an attempt
 
 ---
 
@@ -1179,18 +1469,32 @@ Pydantic validation failed. Check the response body for the `detail` field — i
 - `operating_weekdays` containing values outside 1–7
 - Customer with no email and no phone
 - Appointment `start_at` set in the past
+- Waitlist settings outside their allowed range, or a waitlist `start_at` without a timezone offset
 
 ---
 
 ### `409 Conflict` when booking
 
-Either the selected time slot is no longer available (already booked or falls inside a blackout/buffer), or another request acquired the Redis lock for that slot at the same time. Retry with a different time slot.
+Either the selected time slot is no longer available (already booked or falls inside a blackout/buffer), or another request acquired the Redis lock for that slot at the same time. Retry with a different time slot. If the slot is fully booked, use the waitlist (`POST /v1/waitlist`) instead.
 
 ---
 
 ### `422` on appointment cancellation
 
 The organization's `cancellation_buffer_hours` policy is being violated. The appointment cannot be cancelled within the configured buffer window before the scheduled time. Check the organization settings for the configured buffer value.
+
+---
+
+### Waitlist offers are not expiring
+
+Offers expire only while the `beat` and `worker` services are running. Check both:
+
+```bash
+docker compose ps worker beat
+docker compose logs --tail=100 worker beat
+```
+
+`beat` should log the task being scheduled every minute, and `worker` should log its execution. A failing entry is logged with its `entry_id` and skipped; other entries are still processed.
 
 ---
 
@@ -1201,6 +1505,8 @@ Verify that:
 2. Your user account has the correct `role` for the operation
 3. Your `organization_id` matches the resource you are trying to access
 4. Your account `is_active` is `true`
+
+Waitlist routes return `403` for `ROOT` accounts by design. Use an `OWNER` or `STAFF` account of the organization.
 
 ---
 

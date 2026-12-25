@@ -165,3 +165,39 @@ async def test_update_organization_settings_updates_selected_fields():
         "cancellation_buffer_hours": 12,
     }
     assert result == fake_settings
+
+
+@pytest.mark.asyncio
+async def test_update_organization_settings_includes_waitlist_fields():
+    """
+    Verifies that provided waitlist settings are included in the update query.
+
+    Returns:
+        None: The test passes when all waitlist values are sent to the database
+    """
+    mock_result = MagicMock()
+    mock_result.mappings.return_value.one_or_none.return_value = {
+        "organization_id": 7,
+        "waitlist_max_attempts": 2,
+        "waitlist_offer_minutes": 12,
+        "waitlist_cooldown_minutes": 3,
+    }
+    mock_connection = make_async_connection(mock_result)
+
+    with patch("app.api.v1.services.organization_settings_service.engine") as mock_engine:
+        mock_engine.begin.return_value = mock_connection
+
+        await update_organization_settings(
+            org_id=7,
+            waitlist_max_attempts=2,
+            waitlist_offer_minutes=12,
+            waitlist_cooldown_minutes=3,
+        )
+
+    update_parameters = mock_connection.execute.await_args_list[0].args[1]
+    assert update_parameters == {
+        "organization_id": 7,
+        "waitlist_max_attempts": 2,
+        "waitlist_offer_minutes": 12,
+        "waitlist_cooldown_minutes": 3,
+    }

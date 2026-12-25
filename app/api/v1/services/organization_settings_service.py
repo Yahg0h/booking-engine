@@ -38,7 +38,14 @@ async def get_organization_settings(org_id: int) -> dict | None:
 
     return settings
 
-async def update_organization_settings(org_id: int, operating_weekdays: list[int] | None, cancellation_buffer_hours: int | None) -> dict | None:
+async def update_organization_settings(
+    org_id: int,
+    operating_weekdays: list[int] | None = None,
+    cancellation_buffer_hours: int | None = None,
+    waitlist_max_attempts: int | None = None,
+    waitlist_offer_minutes: int | None = None,
+    waitlist_cooldown_minutes: int | None = None,
+) -> dict | None:
     async with engine.begin() as conn:
         updates = []
         params = {"organization_id": org_id}
@@ -50,6 +57,18 @@ async def update_organization_settings(org_id: int, operating_weekdays: list[int
         if cancellation_buffer_hours is not None:
             updates.append("cancellation_buffer_hours = :cancellation_buffer_hours")
             params["cancellation_buffer_hours"] = cancellation_buffer_hours
+
+        if waitlist_max_attempts is not None:
+            updates.append("waitlist_max_attempts = :waitlist_max_attempts")
+            params["waitlist_max_attempts"] = waitlist_max_attempts
+
+        if waitlist_offer_minutes is not None:
+            updates.append("waitlist_offer_minutes = :waitlist_offer_minutes")
+            params["waitlist_offer_minutes"] = waitlist_offer_minutes
+
+        if waitlist_cooldown_minutes is not None:
+            updates.append("waitlist_cooldown_minutes = :waitlist_cooldown_minutes")
+            params["waitlist_cooldown_minutes"] = waitlist_cooldown_minutes
 
         if not updates:
             return None

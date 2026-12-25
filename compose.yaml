@@ -18,6 +18,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 40s
 
   # ----------------------------------------
   # Redis
@@ -69,6 +70,52 @@ services:
       - .env
     environment:
       # Override hosts to point to Docker service names
+      DB_HOST: db
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # ----------------------------------------
+  # Celery Worker
+  # ----------------------------------------
+  worker:
+    build: .
+    image: booking_engine_app:latest
+    container_name: booking_engine_worker
+    restart: unless-stopped
+    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "-Q", "waitlist", "--loglevel=info"]
+    env_file:
+      - .env
+    environment:
+      DB_HOST: db
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # ----------------------------------------
+  # Celery Beat Scheduler
+  # ----------------------------------------
+  beat:
+    build: .
+    image: booking_engine_app:latest
+    container_name: booking_engine_beat
+    restart: unless-stopped
+    command: ["celery", "-A", "app.worker.celery_app:celery_app", "beat", "--schedule=/tmp/celerybeat-schedule", "--loglevel=info"]
+    env_file:
+      - .env
+    environment:
       DB_HOST: db
       REDIS_HOST: redis
       REDIS_PORT: 6379
