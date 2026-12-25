@@ -1,3 +1,7 @@
+"""
+Pure domain rules for selecting waitlist entries and validating waitlist transitions.
+"""
+
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -9,14 +13,14 @@ def select_next_eligible_entry(
     now: datetime,
 ) -> dict[str, Any] | None:
     """
-    Pure rule to pick the next eligible waitlist entry for a single slot.
+    Selects the next eligible waitlist entry for a single slot.
 
-    Rules:
-    - If there is already an entry with status == 'OFFERED', the slot is locked
-      and no new entry can be selected (returns None).
-    - Eligible entries must have status == 'IN_QUEUE' and
-      (next_offer_at is None or next_offer_at <= now).
-    - Ordered by joined_at ASC, tie-broken by id ASC.
+    Args:
+        entries: The waitlist entries associated with the slot
+        now: The current datetime used to evaluate cooldowns and offer eligibility
+
+    Returns:
+        dict[str, Any] | None: The oldest eligible entry, or None when the slot is locked or unavailable
     """
     if any(entry.get("status") == "OFFERED" for entry in entries):
         return None
@@ -42,16 +46,17 @@ def resolve_offer_expiration(
     now: datetime,
 ) -> dict[str, Any]:
     """
-    Pure rule that decides the outcome when an active offer expires (or is rejected).
+    Resolves the state of an expired or rejected offer.
 
-    Rules:
-    - If was_viewed is True: attempts += 1 and checks attempts >= max_attempts -> MAX_ATTEMPTS_REACHED.
-    - If was_viewed is False: unseen_expirations += 1 and checks unseen_expirations >= max_attempts -> MAX_UNVIEWED_REACHED.
-    - Only the counter that changed is evaluated against max_attempts.
-    - When returning to IN_QUEUE: resets viewed_at=None, expires_at=None, sets joined_at=now
-      and next_offer_at=now + timedelta(minutes=cooldown_minutes).
-    - When CANCELLED: sets expires_at=None, next_offer_at=None, and preserves original
-      joined_at and viewed_at for historical audit.
+    Args:
+        entry: The current waitlist entry
+        was_viewed: Whether the customer opened the offer before its expiration
+        max_attempts: The configured limit for viewed or unseen offer expirations
+        cooldown_minutes: The cooldown duration before the entry can receive another offer
+        now: The datetime used to recalculate queue and expiration fields
+
+    Returns:
+        dict[str, Any]: Updated waitlist fields for cancellation or return to the in-queue state
     """
     attempts = entry["attempts"]
     unseen_expirations = entry["unseen_expirations"]
@@ -89,6 +94,8 @@ def resolve_offer_expiration(
     }
 
 class SlotState(StrEnum):
+    """Represents the possible states of an appointment slot."""
+
     FREE = "FREE"
     BLOCKED = "BLOCKED"
     OFFERED = "OFFERED"
@@ -103,14 +110,15 @@ def resolve_slot_status(
     schedule_cancelled: bool = False,
 ) -> SlotState:
     """
-    Pure rule to determine the status of a single slot.
+    Determines the status of a single appointment slot.
 
-    Precedence order:
-    1. CANCELLED: schedule_cancelled is True
-    2. CONFIRMED: has_appointment is True
-    3. OFFERED: at least one entry has status == 'OFFERED' (even if expired)
-    4. BLOCKED: at least one entry has status == 'IN_QUEUE' (eligible or in cooldown)
-    5. FREE: no active queue entries
+    Args:
+        entries: The waitlist entries associated with the slot
+        has_appointment: Whether an active appointment already occupies the slot
+        schedule_cancelled: Whether an accepted blackout cancels the schedule window
+
+    Returns:
+        SlotState: The resolved slot state
     """
     if schedule_cancelled:
         return SlotState.CANCELLED
@@ -127,7 +135,13 @@ def resolve_slot_status(
     return SlotState.FREE
 
 class WaitlistRuleError(ValueError):
-    """Domain validation error carrying an explicit error code for HTTP mapping."""
+    """
+    Domain validation error carrying an explicit code for HTTP response mapping.
+
+    Args:
+        code: The stable waitlist rule error code
+        message: A human-readable explanation of the validation failure
+    """
 
     def __init__(self, code: str, message: str) -> None:
         self.code = code
@@ -146,13 +160,23 @@ def build_new_waitlist_entry(
     now: datetime,
 ) -> dict[str, Any]:
     """
-    Pure rule that validates entry into a waitlist slot (Section 4) and builds
-    the initial row payload.
+    Validates waitlist entry conditions and builds the initial entry payload.
 
-    Precedence order:
-    1. Slot CANCELLED -> raises WaitlistRuleError('SLOT_CANCELLED') -> HTTP 422
-    2. Customer already has active appointment in slot -> raises WaitlistRuleError('CUSTOMER_ALREADY_BOOKED') -> HTTP 409
-    3. Customer already has active entry (IN_QUEUE or OFFERED) -> raises WaitlistRuleError('DUPLICATE_ACTIVE_ENTRY') -> HTTP 409
+    Args:
+        org_id: The organization ID that owns the entry
+        professional_id: The professional associated with the slot
+        start_at: The appointment slot start datetime
+        customer_id: The customer requesting to join the waitlist
+        slot_status: The resolved status of the appointment slot
+        customer_has_active_appointment: Whether the customer already has an appointment in the slot
+        customer_entries_in_slot: Active and historical entries for this customer in the slot
+        now: The datetime assigned to the new queue entry
+
+    Returns:
+        dict[str, Any]: The fields used to insert a new in-queue waitlist entry
+
+    Raises:
+        WaitlistRuleError: If the slot is cancelled or free, or the customer already has a booking or active entry
     """
     if slot_status == SlotState.CANCELLED:
         raise WaitlistRuleError("SLOT_CANCELLED", "Appointment cancelled.")
@@ -199,13 +223,16 @@ def build_waitlist_entry_removal(
     entry: dict[str, Any],
 ) -> dict[str, Any]:
     """
-    Pure rule that validates manual removal of a waitlist entry (Items 4.2 and 4.3, Section 7).
+    Validates manual removal and builds the cancelled-entry payload.
 
-    Rules:
-    - Only entries with status == 'IN_QUEUE' can be manually removed.
-    - If status == 'OFFERED' -> raises WaitlistRuleError('ENTRY_CURRENTLY_OFFERED') -> HTTP 422.
-    - If status is already terminal (CLOSED, CANCELLED, CONFIRMED) -> raises
-      WaitlistRuleError('ENTRY_NOT_IN_QUEUE') -> HTTP 409.
+    Args:
+        entry: The waitlist entry to remove
+
+    Returns:
+        dict[str, Any]: Updated fields for an entry removed by the organization
+
+    Raises:
+        WaitlistRuleError: If the entry currently has an offer or is no longer in the active queue
     """
     status = entry.get("status")
 
@@ -235,8 +262,18 @@ def build_waitlist_offer(
     now: datetime,
 ) -> dict[str, Any]:
     """
-    Pure rule that builds the update payload to transition an eligible IN_QUEUE
-    entry into an active OFFERED state.
+    Builds the payload for offering a slot to an eligible waitlist entry.
+
+    Args:
+        entry: The waitlist entry receiving the offer
+        offer_minutes: The offer expiration duration in minutes
+        now: The datetime used to calculate the expiration timestamp
+
+    Returns:
+        dict[str, Any]: Updated fields for an active offered entry
+
+    Raises:
+        WaitlistRuleError: If the entry is not currently in the in-queue state
     """
     if entry.get("status") != "IN_QUEUE":
         raise WaitlistRuleError(
@@ -258,13 +295,19 @@ def validate_offer_confirmation(
     now: datetime,
 ) -> dict[str, Any]:
     """
-    Pure rule that validates confirming an OFFERED waitlist entry.
+    Validates offer confirmation and builds the winning-entry payload.
 
-    Returns the update payload for the winning entry on success, or raises WaitlistRuleError:
-    - status != 'OFFERED' -> CONFIRM_ENTRY_NOT_OFFERED (HTTP 422)
-    - expires_at <= now -> CONFIRM_OFFER_EXPIRED (HTTP 422)
-    - schedule_cancelled -> SLOT_CANCELLED (HTTP 422)
-    - slot_has_active_appointment -> SLOT_ALREADY_BOOKED (HTTP 409)
+    Args:
+        entry: The waitlist entry being confirmed
+        schedule_cancelled: Whether the appointment schedule window was cancelled
+        slot_has_active_appointment: Whether the slot was already filled by another appointment
+        now: The current datetime used to validate offer expiration
+
+    Returns:
+        dict[str, Any]: Updated fields for a confirmed waitlist entry
+
+    Raises:
+        WaitlistRuleError: If the slot or offer is invalid, expired, or already filled
     """
     if (
         entry.get("status") == "CANCELLED"
@@ -311,7 +354,14 @@ NOTIFIABLE_EXIT_REASONS: frozenset[str] = frozenset({
 
 def compute_offer_seconds_remaining(expires_at: datetime, now: datetime) -> int:
     """
-    Pure rule returning remaining seconds for an active offer (>= 0).
+    Calculates the remaining seconds for an active waitlist offer.
+
+    Args:
+        expires_at: The offer expiration datetime
+        now: The current datetime
+
+    Returns:
+        int: Remaining offer seconds, clamped to zero or greater
     """
     return max(0, int((expires_at - now).total_seconds()))
 
@@ -321,9 +371,14 @@ def compute_queue_positions(
     now: datetime,
 ) -> list[dict[str, Any]]:
     """
-    Pure rule for a single slot's queue entries.
-    Filters strictly to status == 'IN_QUEUE', sorts deterministically by
-    (joined_at ASC, id ASC), and attaches 1-based `position` and `in_cooldown`.
+    Computes deterministic queue positions for one appointment slot.
+
+    Args:
+        entries: The slot's waitlist entries
+        now: The current datetime used to determine whether entries are in cooldown
+
+    Returns:
+        list[dict[str, Any]]: In-queue entries ordered by join time with position and cooldown fields
     """
     in_queue = [e for e in entries if e.get("status") == "IN_QUEUE"]
     ordered = sorted(in_queue, key=lambda e: (e["joined_at"], e["id"]))
@@ -344,8 +399,16 @@ def compute_queue_positions(
 
 def validate_waitlist_notice_mark(entry: dict[str, Any]) -> None:
     """
-    Pure rule validating that an entry can be marked as notified.
-    Raises WaitlistRuleError('ENTRY_NOT_NOTIFIABLE') if status or exit_reason is invalid.
+    Validates that a closed or cancelled entry can be marked as notified.
+
+    Args:
+        entry: The waitlist entry to validate
+
+    Returns:
+        None: The entry is valid and no value is returned
+
+    Raises:
+        WaitlistRuleError: If the entry status or exit reason is not notifiable
     """
     status = entry.get("status")
     exit_reason = entry.get("exit_reason")

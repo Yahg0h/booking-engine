@@ -53,9 +53,16 @@ async def require_waitlist_operator(
     user_id: int = Depends(verify_user_token),
 ) -> tuple[int, int]:
     """
-    FastAPI dependency enforcing that only active OWNER or STAFF users
-    belonging to an organization can operate the waitlist (ROOT is forbidden).
-    Returns (user_id, org_id).
+    Enforces that an active organization OWNER or STAFF user can operate the waitlist.
+
+    Args:
+        user_id: The ID of the authenticated user
+
+    Returns:
+        tuple[int, int]: The authenticated user ID and organization ID
+
+    Raises:
+        HTTPException: If the user is inactive, has no organization, or does not have an operator role
     """
     user = await search_user_by_id(user_id)
     if (
@@ -82,7 +89,17 @@ async def get_pending_waitlist_offers_route(
     professional_id: int | None = None,
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
-    """Lists active OFFERED waitlist entries for the operator's organization."""
+    """
+    Lists active offered waitlist entries for the operator's organization.
+
+    Args:
+        request: The FastAPI request object
+        professional_id: The professional ID filter (optional)
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        list[dict]: Active offered waitlist entries
+    """
     _, org_id = operator
     return await list_pending_waitlist_offers(
         org_id=org_id,
@@ -97,7 +114,17 @@ async def get_open_waitlist_queues_route(
     professional_id: int | None = None,
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
-    """Lists open IN_QUEUE waitlist entries with 1-based positions."""
+    """
+    Lists open waitlist queue entries with 1-based positions.
+
+    Args:
+        request: The FastAPI request object
+        professional_id: The professional ID filter (optional)
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        list[dict]: Open waitlist entries grouped and ordered by queue position
+    """
     _, org_id = operator
     return await list_open_waitlist_queues(
         org_id=org_id,
@@ -113,7 +140,18 @@ async def get_pending_waitlist_notices_route(
     offset: int = Query(default=0, ge=0),
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
-    """Lists paginated pending customer notices for the operator's organization."""
+    """
+    Lists paginated pending customer notices for the operator's organization.
+
+    Args:
+        request: The FastAPI request object
+        limit: Maximum number of notices to return
+        offset: Pagination offset for the result set
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        dict: Paginated pending waitlist notices and result metadata
+    """
     _, org_id = operator
     return await list_pending_waitlist_notices(
         org_id=org_id,
@@ -134,7 +172,18 @@ async def create_waitlist_entry_route(
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
     """
-    Adds a customer to the waitlist for a specific professional and time slot.
+    Adds a customer to the waitlist for a professional and time slot.
+
+    Args:
+        request: The FastAPI request object
+        payload: The waitlist entry creation schema
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        dict: The newly created waitlist entry
+
+    Raises:
+        HTTPException: If entities are not found, do not belong to the organization, are inactive, or violate waitlist rules
     """
     user_id, org_id = operator
 
@@ -217,7 +266,18 @@ async def remove_waitlist_entry_route(
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
     """
-    Manually removes an IN_QUEUE waitlist entry.
+    Manually removes an active in-queue waitlist entry.
+
+    Args:
+        request: The FastAPI request object
+        id: The waitlist entry ID
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        dict: The removed waitlist entry
+
+    Raises:
+        HTTPException: If the entry is not found or cannot be removed under the waitlist rules
     """
     user_id, org_id = operator
 
@@ -268,8 +328,18 @@ async def open_waitlist_offer_route(
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
     """
-    Marks an OFFERED waitlist entry as viewed (sets viewed_at on first open;
-    subsequent opens preserve the original viewed_at and return 200).
+    Marks an offered waitlist entry as opened for the first time.
+
+    Args:
+        request: The FastAPI request object
+        id: The waitlist entry ID
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        dict: The current offered waitlist entry
+
+    Raises:
+        HTTPException: If the entry is not found or is not offered and unexpired
     """
     user_id, org_id = operator
 
@@ -307,9 +377,18 @@ async def decline_waitlist_offer_route(
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
     """
-    Declines an active OFFERED waitlist entry on behalf of the customer.
-    Increments attempts, transitions the entry according to max_attempts, and
-    immediately offers the slot to the next eligible customer if available.
+    Declines an active offer and increments the entry's attempt count.
+
+    Args:
+        request: The FastAPI request object
+        id: The waitlist entry ID
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        dict: The declined waitlist entry
+
+    Raises:
+        HTTPException: If the entry is not found or cannot be declined under the waitlist rules
     """
     user_id, org_id = operator
 
@@ -388,8 +467,20 @@ async def confirm_waitlist_offer_route(
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
     """
-    Confirms an active OFFERED waitlist entry, creating the appointment and
-    closing all other active entries for the slot in a single transaction.
+    Confirms an offered waitlist entry and creates the appointment.
+
+    Args:
+        request: The FastAPI request object
+        response: The FastAPI response object used for idempotent retry status
+        id: The waitlist entry ID
+        payload: The offer confirmation schema
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        dict: The confirmed entry and created or existing appointment
+
+    Raises:
+        HTTPException: If the entry or procedure is not found, the procedure is inaccessible or inactive, or the offer cannot be confirmed
     """
     user_id, org_id = operator
 
@@ -502,8 +593,18 @@ async def mark_waitlist_notice_sent_route(
     operator: tuple[int, int] = Depends(require_waitlist_operator),
 ):
     """
-    Idempotently marks a closed/cancelled waitlist entry as notified.
-    Does not write to audit_logs.
+    Idempotently marks a closed or cancelled waitlist entry as notified.
+
+    Args:
+        request: The FastAPI request object
+        id: The waitlist entry ID
+        operator: The authenticated operator and organization IDs
+
+    Returns:
+        dict: The updated waitlist entry
+
+    Raises:
+        HTTPException: If the entry is not found or does not qualify for customer notification
     """
     user_id, org_id = operator
 

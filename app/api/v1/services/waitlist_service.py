@@ -1,3 +1,7 @@
+"""
+Database services for waitlist queue, offer, confirmation, and notification workflows.
+"""
+
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -33,8 +37,17 @@ async def _fetch_slot_facts(
     for_update: bool = False,
 ) -> tuple[bool, list[dict], list[dict]]:
     """
-    Shared helper that reads schedule blackout status, active appointments,
-    and waitlist entries for a single slot within `conn`.
+    Reads schedule, appointment, and waitlist facts for a single slot.
+
+    Args:
+        conn: The active database connection used for the reads
+        org_id: The organization ID that owns the slot
+        professional_id: The professional associated with the slot
+        start_at: The slot start datetime
+        for_update: Whether waitlist rows should be locked for update
+
+    Returns:
+        tuple[bool, list[dict], list[dict]]: Schedule cancellation status, active appointments, and slot entries
     """
     blackout_res = await conn.execute(
         text(
@@ -92,9 +105,14 @@ async def _fetch_slot_facts(
 
 async def lock_professional(conn: AsyncConnection, professional_id: int) -> None:
     """
-    Serializes slot state transitions per professional (locking parent row first
-    to prevent phantom reads between waitlist entry creation and cancellation
-    without risking deadlocks).
+    Locks a professional row to serialize waitlist slot transitions.
+
+    Args:
+        conn: The active database connection
+        professional_id: The professional ID to lock
+
+    Returns:
+        None: This function performs the lock without returning a value
     """
     await conn.execute(
         text("SELECT id FROM professionals WHERE id = :professional_id FOR UPDATE"),
@@ -111,8 +129,21 @@ async def create_waitlist_entry(
     now: datetime | None = None,
 ) -> dict:
     """
-    Reads current slot facts, validates domain rules, and inserts a new
-    waitlist entry inside a single transaction.
+    Creates a waitlist entry after validating the slot and customer state.
+
+    Args:
+        org_id: The organization ID that owns the waitlist entry
+        professional_id: The professional associated with the slot
+        start_at: The requested appointment slot start datetime
+        customer_id: The customer joining the waitlist
+        now: The datetime assigned to the new entry (optional)
+
+    Returns:
+        dict: The newly created waitlist entry
+
+    Raises:
+        WaitlistRuleError: If a waitlist domain rule rejects the entry
+        IntegrityError: If an unexpected database integrity constraint is violated
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
@@ -208,13 +239,17 @@ async def remove_waitlist_entry(
     org_id: int,
 ) -> dict | None:
     """
-    Manually removes an IN_QUEUE waitlist entry for an organization.
+    Manually removes an in-queue waitlist entry for an organization.
 
-    Uses a conditional UPDATE on status = 'IN_QUEUE' for concurrency safety:
-    - Returns None if the entry does not exist or belongs to another organization (route -> 404).
-    - Raises WaitlistRuleError('ENTRY_CURRENTLY_OFFERED') if status == 'OFFERED' (route -> 422).
-    - Raises WaitlistRuleError('ENTRY_NOT_IN_QUEUE') if status is terminal (route -> 409).
-    - Returns the updated entry dict on success.
+    Args:
+        entry_id: The waitlist entry ID
+        org_id: The organization ID that owns the entry
+
+    Returns:
+        dict | None: The removed entry, or None when the entry is not found or belongs to another organization
+
+    Raises:
+        WaitlistRuleError: If the entry currently has an offer or is no longer in the queue
     """
     async with engine.begin() as conn:
         # First check existence & tenant ownership (cross-tenant returns None -> 404)
@@ -282,9 +317,18 @@ async def offer_next_eligible_for_slot(
     conn: AsyncConnection,
 ) -> dict | None:
     """
-    Checks if a slot is free of active appointments/blackouts and offers it
-    to the next eligible IN_QUEUE entry inside the caller's transaction (`conn`),
-    locking slot rows with FOR UPDATE and guarding with rowcount.
+    Offers an available slot to the next eligible waitlist entry.
+
+    Args:
+        org_id: The organization ID that owns the slot
+        professional_id: The professional associated with the slot
+        start_at: The appointment slot start datetime
+        offer_minutes: The duration of the offered slot in minutes
+        now: The datetime used to calculate offer expiration
+        conn: The active transaction connection
+
+    Returns:
+        dict | None: The updated offered entry, or None when the slot or queue has no available offer
     """
     await lock_professional(conn, professional_id)
     schedule_cancelled, active_appointments, slot_entries = await _fetch_slot_facts(
@@ -342,12 +386,18 @@ async def mark_waitlist_offer_opened(
     now: datetime | None = None,
 ) -> dict | None:
     """
-    Records `viewed_at` on the first open of an OFFERED waitlist entry.
+    Records that an offered waitlist entry was opened by the customer.
 
-    - Returns None if the entry does not exist or belongs to another organization (route -> 404).
-    - Raises WaitlistRuleError('ENTRY_NOT_OFFERED') if status != 'OFFERED' (route -> 409).
-    - Sets `viewed_at = now` only when `viewed_at IS NULL`; subsequent calls preserve
-      the original timestamp and return the current row.
+    Args:
+        entry_id: The waitlist entry ID
+        org_id: The organization ID that owns the entry
+        now: The datetime assigned on the first open (optional)
+
+    Returns:
+        dict | None: The current offered entry, or None when the entry is not found or belongs to another organization
+
+    Raises:
+        WaitlistRuleError: If the entry is not offered or has already expired
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
@@ -411,16 +461,18 @@ async def decline_waitlist_offer(
     now: datetime | None = None,
 ) -> tuple[dict, dict | None] | None:
     """
-    Declines an active OFFERED waitlist entry on behalf of the customer.
+    Declines an active offer and handles the next eligible customer.
 
-    Within a single atomic transaction:
-    1. Locks the professional row first to maintain deadlock-free lock ordering.
-    2. Validates status == 'OFFERED' and expires_at > now (raises 409 errors otherwise).
-    3. Applies `resolve_offer_expiration(..., was_viewed=True)` to increment `attempts`
-       and either return the entry to IN_QUEUE (with cooldown) or cancel it (MAX_ATTEMPTS_REACHED).
-    4. Immediately offers the freed slot to the next eligible IN_QUEUE entry if any.
+    Args:
+        entry_id: The waitlist entry ID
+        org_id: The organization ID that owns the entry
+        now: The current datetime used to evaluate and update the offer (optional)
 
-    Returns (declined_entry, next_offered_entry_or_none), or None if not found / wrong org.
+    Returns:
+        tuple[dict, dict | None] | None: The declined entry and next offered entry, or None when not found
+
+    Raises:
+        WaitlistRuleError: If the entry is not offered or the offer has expired
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
@@ -548,17 +600,21 @@ async def confirm_waitlist_offer(
     now: datetime | None = None,
 ) -> dict | None:
     """
-    Confirms an active OFFERED waitlist entry within a single atomic transaction:
-    1. Locks the professional row first to guarantee deadlock-free lock ordering.
-    2. Re-reads the waitlist entry with FOR UPDATE.
-    3. Idempotent retry: if already CONFIRMED and the corresponding appointment is still
-       active (status != 'CANCELLED'), returns the entry + appointment without duplicating.
-       If the appointment was later cancelled, raises CONFIRM_ENTRY_NOT_OFFERED (422).
-    4. Validates OFFERED state, non-expired, no accepted blackout, and no active appointment.
-    5. Inserts the new SCHEDULED appointment in the same connection, marks the entry CONFIRMED,
-       and closes all other active entries (IN_QUEUE or OFFERED) for the slot with SLOT_BOOKED.
+    Confirms an active offer and creates the corresponding appointment transactionally.
 
-    Returns {"entry": dict, "appointment": dict, "already_confirmed": bool} or None (404).
+    Args:
+        entry_id: The waitlist entry ID
+        org_id: The organization ID that owns the entry
+        procedure_id: The procedure selected for the new appointment
+        duration_minutes: The appointment duration in minutes
+        notes: Optional notes stored on the appointment
+        now: The current datetime used to validate offer expiration (optional)
+
+    Returns:
+        dict | None: The confirmed entry, appointment, and idempotency status, or None when the entry is not found
+
+    Raises:
+        WaitlistRuleError: If the offer is invalid, expired, cancelled, already booked, or changed concurrently
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
@@ -764,6 +820,16 @@ async def get_waitlist_entry_by_id_and_org(
     entry_id: int,
     org_id: int,
 ) -> dict | None:
+    """
+    Retrieves a waitlist entry that belongs to a specific organization.
+
+    Args:
+        entry_id: The waitlist entry ID
+        org_id: The organization ID that owns the entry
+
+    Returns:
+        dict | None: The waitlist entry, or None when it is not found or belongs to another organization
+    """
     async with engine.connect() as conn:
         res = await conn.execute(
             text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
@@ -778,16 +844,14 @@ async def expire_overdue_offers(
     db_engine: AsyncEngine | None = None,
 ) -> dict[str, int]:
     """
-    Processes all OFFERED waitlist entries with expires_at <= now.
+    Processes expired offered waitlist entries in isolated transactions.
 
-    Each candidate entry is processed in its own isolated transaction:
-    1. Locks the parent professional row first (`lock_professional`) to prevent deadlocks.
-    2. Re-reads the waitlist entry with `FOR UPDATE` and verifies it is still OFFERED
-       with `expires_at <= current_time` (ensuring idempotency).
-    3. Applies pure rule `resolve_offer_expiration(..., was_viewed=entry['viewed_at'] is not None)`.
-    4. Updates the row conditionally and writes system audit log (`actor_user_id=None`) in `conn`.
-    5. Calls `offer_next_eligible_for_slot(..., conn=conn)` in the same transaction so the
-       next eligible customer immediately receives the offer without leaving the slot open.
+    Args:
+        now: The datetime used to detect and process overdue offers (optional)
+        db_engine: The database engine to use instead of the application engine (optional)
+
+    Returns:
+        dict[str, int]: Counts of processed entries, sent offers, and processing errors
     """
     target_engine = db_engine or engine
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
@@ -970,11 +1034,20 @@ async def cancel_waitlist_entries_for_schedule_window(
     ip_address: str | None = None,
 ) -> list[dict]:
     """
-    Cancels all active waitlist entries (IN_QUEUE or OFFERED) for a professional
-    within [window_start, window_end) inside an active transaction (`conn`).
+    Cancels active waitlist entries affected by a professional schedule window.
 
-    Caller must acquire `lock_professional(conn, professional_id)` beforehand to preserve
-    the global lock order (professional -> blackout -> waitlist_entries).
+    Args:
+        conn: The active transaction connection
+        org_id: The organization ID that owns the entries
+        professional_id: The professional whose schedule window is cancelled
+        window_start: The inclusive beginning of the cancelled window
+        window_end: The exclusive end of the cancelled window
+        blackout_id: The blackout record that triggered cancellation
+        actor_user_id: The user responsible for the cancellation, if any
+        ip_address: The originating IP address for audit logging (optional)
+
+    Returns:
+        list[dict]: The cancelled waitlist entry records
     """
     entries_res = await conn.execute(
         text(
@@ -1064,8 +1137,15 @@ async def list_pending_waitlist_offers(
     now: datetime | None = None,
 ) -> list[dict]:
     """
-    Lists active OFFERED entries (expires_at > now) for an organization,
-    enriched with customer/professional names and `seconds_remaining`.
+    Lists active offered waitlist entries for an organization.
+
+    Args:
+        org_id: The organization ID to query
+        professional_id: The professional ID filter (optional)
+        now: The current datetime used to filter offers and remaining seconds (optional)
+
+    Returns:
+        list[dict]: Offered entries enriched with customer and professional names and remaining seconds
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
@@ -1116,9 +1196,15 @@ async def list_open_waitlist_queues(
     now: datetime | None = None,
 ) -> list[dict]:
     """
-    Lists open IN_QUEUE entries for an organization grouped by slot
-    (professional_id, start_at), ordered by (joined_at ASC, id ASC) with
-    1-based `position` and `in_cooldown` attached.
+    Lists open in-queue waitlist entries grouped by appointment slot.
+
+    Args:
+        org_id: The organization ID to query
+        professional_id: The professional ID filter (optional)
+        now: The current datetime used to determine cooldown status (optional)
+
+    Returns:
+        list[dict]: Queue entries ordered by slot and position with cooldown flags
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
@@ -1170,8 +1256,15 @@ async def list_pending_waitlist_notices(
     offset: int = 0,
 ) -> dict:
     """
-    Lists paginated pending customer notices for an organization:
-    entries with notified_at IS NULL and exit_reason in NOTIFIABLE_EXIT_REASONS.
+    Lists paginated pending customer notices for an organization.
+
+    Args:
+        org_id: The organization ID to query
+        limit: Maximum number of notices to return
+        offset: Pagination offset for the result set
+
+    Returns:
+        dict: Notice items and pagination metadata
     """
     reasons = tuple(sorted(NOTIFIABLE_EXIT_REASONS))
 
@@ -1239,12 +1332,18 @@ async def mark_waitlist_notice_sent(
     now: datetime | None = None,
 ) -> dict | None:
     """
-    Idempotently sets `notified_at = COALESCE(notified_at, :now)` for a valid
-    closed/cancelled notice entry.
+    Idempotently marks a valid waitlist customer notice as sent.
 
-    - Returns None if entry does not exist or belongs to another organization (route -> 404).
-    - Raises WaitlistRuleError('ENTRY_NOT_NOTIFIABLE') if status/exit_reason is invalid (route -> 409).
-    - Preserves original `notified_at` on subsequent calls.
+    Args:
+        entry_id: The waitlist entry ID
+        org_id: The organization ID that owns the entry
+        now: The datetime assigned on the first notification (optional)
+
+    Returns:
+        dict | None: The updated waitlist entry, or None when it is not found or belongs to another organization
+
+    Raises:
+        WaitlistRuleError: If the entry status or exit reason is not eligible for notification
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
