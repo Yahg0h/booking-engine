@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 import app.database as db_module
 from app.api.v1.services import waitlist_service
+from app.api.v1.services.professional_locks import lock_professionals
 from app.api.v1.services.waitlist_rules import SlotState, resolve_slot_status
 from tests.conftest import (
     api_create_staff,
@@ -2151,7 +2152,7 @@ async def test_concurrent_confirm_and_expiration_only_one_wins_consistently(clie
 
     async def _run_expiration_step():
         async with db_module.engine.begin() as conn:
-            await waitlist_service.lock_professional(conn, seeded["professional_id"])
+            await lock_professionals(conn, [seeded["professional_id"]])
             res = await conn.execute(
                 text(
                     """

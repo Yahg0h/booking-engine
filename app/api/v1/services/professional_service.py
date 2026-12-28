@@ -8,9 +8,9 @@ from sqlalchemy import text
 
 from app.api.v1.services.concurrency_errors import translate_db_conflict
 from app.api.v1.services.permission_service import is_owner, is_root
+from app.api.v1.services.professional_locks import lock_professionals
 from app.api.v1.services.waitlist_service import (
     cancel_waitlist_entries_for_schedule_window,
-    lock_professional,
 )
 from app.database import engine
 
@@ -515,7 +515,7 @@ async def approve_blackout_with_waitlist(
             professional_id = int(blackout_row["professional_id"])
 
             # Lock professional first (global lock ordering)
-            await lock_professional(conn, professional_id)
+            await lock_professionals(conn, [professional_id])
 
             # Re-read blackout with FOR UPDATE and validate status == PENDING
             locked_bo_res = await conn.execute(

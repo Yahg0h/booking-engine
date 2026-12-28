@@ -12,15 +12,13 @@ from app.api.v1.services.concurrency_errors import (
     translate_db_conflict,
 )
 from app.api.v1.services.procedure_service import search_procedure_by_id
+from app.api.v1.services.professional_locks import lock_professionals
 from app.api.v1.services.professional_service import search_professional_by_user_id
 from app.api.v1.services.slot_lock import DEFAULT_SLOT_LOCK_TTL, slot_lock_key
 from app.api.v1.services.slot_lock import acquire as acquire_slot_lock
 from app.api.v1.services.slot_lock import release as release_slot_lock
 from app.api.v1.services.user_service import search_user_by_id
-from app.api.v1.services.waitlist_service import (
-    lock_professional,
-    offer_next_eligible_for_slot,
-)
+from app.api.v1.services.waitlist_service import offer_next_eligible_for_slot
 from app.database import engine
 
 
@@ -57,7 +55,7 @@ async def create_appointment(organization_id: int, customer_id: int, professiona
         try:
             with translate_db_conflict():
                 async with engine.begin() as conn:
-                    await lock_professional(conn, professional_id)
+                    await lock_professionals(conn, [professional_id])
 
                     # Check if the hour the user wants is available for booking
                     available_slots = await availability_service(
@@ -334,7 +332,7 @@ async def cancel_appointment_with_waitlist(
     """
     with translate_db_conflict():
         async with engine.begin() as conn:
-            await lock_professional(conn, int(appointment["professional_id"]))
+            await lock_professionals(conn, [int(appointment["professional_id"])])
             await appointment_canceled(appointment["id"], conn=conn)
 
             offered_entry = await offer_next_eligible_for_slot(

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.api.v1.services.audit_service import log_action_with_conn
 from app.api.v1.services.concurrency_errors import translate_db_conflict
+from app.api.v1.services.professional_locks import lock_professionals
 from app.api.v1.services.waitlist_rules import (
     NOTIFIABLE_EXIT_REASONS,
     WaitlistRuleError,
@@ -104,22 +105,6 @@ async def _fetch_slot_facts(
 
     return schedule_cancelled, active_appointments, slot_entries
 
-async def lock_professional(conn: AsyncConnection, professional_id: int) -> None:
-    """
-    Locks a professional row to serialize waitlist slot transitions.
-
-    Args:
-        conn: The active database connection
-        professional_id: The professional ID to lock
-
-    Returns:
-        None: This function performs the lock without returning a value
-    """
-    await conn.execute(
-        text("SELECT id FROM professionals WHERE id = :professional_id FOR UPDATE"),
-        {"professional_id": professional_id},
-    )
-
 
 async def create_waitlist_entry(
     *,
@@ -151,7 +136,7 @@ async def create_waitlist_entry(
     with translate_db_conflict():
         try:
             async with engine.begin() as conn:
-                await lock_professional(conn, professional_id)
+                await lock_professionals(conn, [professional_id])
                 schedule_cancelled, active_appointments, slot_entries = await _fetch_slot_facts(
                     conn,
                     org_id=org_id,
@@ -333,7 +318,7 @@ async def offer_next_eligible_for_slot(
     Returns:
         dict | None: The updated offered entry, or None when the slot or queue has no available offer
     """
-    await lock_professional(conn, professional_id)
+    await lock_professionals(conn, [professional_id])
     schedule_cancelled, active_appointments, slot_entries = await _fetch_slot_facts(
         conn,
         org_id=org_id,
@@ -497,7 +482,7 @@ async def decline_waitlist_offer(
                 return None
 
             professional_id = int(lookup_row["professional_id"])
-            await lock_professional(conn, professional_id)
+            await lock_professionals(conn, [professional_id])
 
             # Re-read entry with FOR UPDATE after acquiring professional lock
             entry_res = await conn.execute(
@@ -639,7 +624,7 @@ async def confirm_waitlist_offer(
                 return None
 
             professional_id = int(lookup_row["professional_id"])
-            await lock_professional(conn, professional_id)
+            await lock_professionals(conn, [professional_id])
 
             entry_res = await conn.execute(
                 text(
@@ -886,7 +871,7 @@ async def expire_overdue_offers(
 
         try:
             async with target_engine.begin() as conn:
-                await lock_professional(conn, professional_id)
+                await lock_professionals(conn, [professional_id])
 
                 entry_res = await conn.execute(
                     text(
