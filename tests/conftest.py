@@ -87,6 +87,7 @@ async def client():
 
     # Replaces the app engine with one using NullPool
     test_engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
+    db_module.register_lock_wait_timeout(test_engine)
     original_engine = db_module.engine
     db_module.engine = test_engine
 
