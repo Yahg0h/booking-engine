@@ -1,5 +1,5 @@
 """
-Redis-backed helpers used to coordinate booking locks and manage caching.
+Redis-backed helpers used to manage caching.
 """
 
 import json
@@ -46,29 +46,6 @@ def json_serializer(obj: Any) -> Any:
         return obj.tolist()
 
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
-
-# ==== LOCK FUNCTIONS ====
-def acquire_lock(key: str, timeout: int) -> bool:
-    """
-    Acquires a distributed lock for a cache key.
-
-    Args:
-        key: The lock key to set in Redis
-        timeout: The lock expiration timeout in seconds
-
-    Returns:
-        bool: True when the lock is acquired, otherwise False
-    """
-    return redis_client.set(key, "locked", nx=True, ex=timeout)
-
-def release_lock(key: str) -> None:
-    """
-    Releases a distributed lock associated with a cache key.
-
-    Args:
-        key: The lock key to remove from Redis
-    """
-    redis_client.delete(key)
 
 # ==== CACHE FUNCTIONS ====
 def cached(ttl: int | None = None):

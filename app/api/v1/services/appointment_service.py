@@ -7,9 +7,11 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.api.v1.services.cache_service import acquire_lock, release_lock
 from app.api.v1.services.procedure_service import search_procedure_by_id
 from app.api.v1.services.professional_service import search_professional_by_user_id
+from app.api.v1.services.slot_lock import DEFAULT_SLOT_LOCK_TTL, slot_lock_key
+from app.api.v1.services.slot_lock import acquire as acquire_slot_lock
+from app.api.v1.services.slot_lock import release as release_slot_lock
 from app.api.v1.services.user_service import search_user_by_id
 from app.api.v1.services.waitlist_service import (
     lock_professional,
@@ -42,9 +44,10 @@ async def create_appointment(organization_id: int, customer_id: int, professiona
     """
     from app.api.v1.services.availability_service import availability_service
     async with engine.begin() as conn:
-        # Acquire distributed lock to prevent race condition (two requests for a one slot)
-        lock_key = f"lock:professional:{professional_id}:{int(start_at.timestamp())}"
-        if not acquire_lock(lock_key, timeout=60):
+        # Acquire token-owned distributed lock to prevent race condition
+        lock_key = slot_lock_key(professional_id, start_at)
+        lock_token = acquire_slot_lock(lock_key, ttl=DEFAULT_SLOT_LOCK_TTL)
+        if lock_token is None:
             raise ValueError("Slot no longer available. Please try again.")
 
         try:
@@ -80,7 +83,7 @@ async def create_appointment(organization_id: int, customer_id: int, professiona
 
             return appointment_id
         finally:
-            release_lock(lock_key)
+            release_slot_lock(lock_key, lock_token)
 
 async def search_appointment_by_id(appointment_id: int) -> dict | None:
     """

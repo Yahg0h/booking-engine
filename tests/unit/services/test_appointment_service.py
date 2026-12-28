@@ -63,7 +63,7 @@ async def test_create_appointment_lock_failed_raises_value_error():
     """If distributed lock cannot be acquired, raise ValueError."""
     now = datetime.now()
 
-    with patch("app.api.v1.services.appointment_service.acquire_lock", return_value=False):
+    with patch("app.api.v1.services.appointment_service.acquire_slot_lock", return_value=None):
         with patch("app.api.v1.services.appointment_service.engine"):
             with pytest.raises(ValueError, match="Slot no longer available"):
                 await create_appointment(
@@ -82,8 +82,8 @@ async def test_create_appointment_slot_unavailable_raises_value_error():
     now = datetime.now()
 
     with (
-        patch("app.api.v1.services.appointment_service.acquire_lock", return_value=True),
-        patch("app.api.v1.services.appointment_service.release_lock"),
+        patch("app.api.v1.services.appointment_service.acquire_slot_lock", return_value="fake-uuid-token") as mock_acq,
+        patch("app.api.v1.services.appointment_service.release_slot_lock") as mock_rel,
         patch("app.api.v1.services.availability_service.availability_service", new=AsyncMock(return_value=[])),
     ):
         with patch("app.api.v1.services.appointment_service.engine"):
@@ -97,6 +97,8 @@ async def test_create_appointment_slot_unavailable_raises_value_error():
                     status="SCHEDULED",
                 )
 
+    mock_rel.assert_called_once_with(mock_acq.call_args[0][0], "fake-uuid-token")
+
 
 @pytest.mark.asyncio
 async def test_create_appointment_success():
@@ -106,8 +108,8 @@ async def test_create_appointment_success():
     mock_conn = _make_conn(scalar_val=77)
 
     with (
-        patch("app.api.v1.services.appointment_service.acquire_lock", return_value=True),
-        patch("app.api.v1.services.appointment_service.release_lock"),
+        patch("app.api.v1.services.appointment_service.acquire_slot_lock", return_value="fake-uuid-token") as mock_acq,
+        patch("app.api.v1.services.appointment_service.release_slot_lock") as mock_rel,
         patch("app.api.v1.services.availability_service.availability_service", new=AsyncMock(return_value=[now])),
         patch("app.api.v1.services.appointment_service.search_procedure_by_id", new=AsyncMock(return_value=fake_procedure)),
     ):
@@ -124,6 +126,7 @@ async def test_create_appointment_success():
             )
 
     assert result == 77
+    mock_rel.assert_called_once_with(mock_acq.call_args[0][0], "fake-uuid-token")
 
 
 # ==========================================
