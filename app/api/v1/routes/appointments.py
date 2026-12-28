@@ -23,6 +23,7 @@ from app.api.v1.services.appointment_service import (
 from app.api.v1.services.audit_service import get_ip_from_request, log_action
 from app.api.v1.services.auth_service import verify_user_token
 from app.api.v1.services.cache_service import cached
+from app.api.v1.services.concurrency_errors import SlotConflictError
 from app.api.v1.services.customer_service import update_customer_last_appointment
 from app.api.v1.services.datetime_utils import normalize_start_at
 from app.api.v1.services.organization_service import search_organization_by_id
@@ -86,6 +87,8 @@ async def create_appointment_route(request: Request, appointment: AppointmentCre
             appointment.end_at,
             appointment.notes,
         )
+    except SlotConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
 
@@ -270,6 +273,8 @@ async def update_appointment(request: Request, id: int, appointment: Appointment
             appointment.status,
             appointment.notes,
         )
+    except SlotConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
 
@@ -375,11 +380,14 @@ async def cancel_appointment(request: Request, id: int, user_id: int = Depends(v
 
     # Cancel the appointment and trigger waitlist offer in the same transaction
     now_naive = now.replace(tzinfo=None)
-    is_canceled, offered_entry = await cancel_appointment_with_waitlist(
-        appointment=dict(appointment),
-        offer_minutes=int(settings["waitlist_offer_minutes"]),
-        now=now_naive,
-    )
+    try:
+        is_canceled, offered_entry = await cancel_appointment_with_waitlist(
+            appointment=dict(appointment),
+            offer_minutes=int(settings["waitlist_offer_minutes"]),
+            now=now_naive,
+        )
+    except SlotConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
     if is_canceled:
         # ==== AUDIT LOGS ENTRY (APPOINTMENT) ====

@@ -10,6 +10,7 @@ from app.api.v1.middleware.rate_limiter import limiter
 from app.api.v1.schemas.schemas import WaitlistEntryCreate, WaitlistOfferConfirm
 from app.api.v1.services.audit_service import get_ip_from_request, log_action
 from app.api.v1.services.auth_service import verify_user_token
+from app.api.v1.services.concurrency_errors import SlotConflictError
 from app.api.v1.services.customer_service import search_customer_by_id
 from app.api.v1.services.datetime_utils import normalize_start_at
 from app.api.v1.services.procedure_service import search_procedure_by_id
@@ -222,6 +223,8 @@ async def create_waitlist_entry_route(
             start_at=slot_start,
             customer_id=payload.customer_id,
         )
+    except SlotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WaitlistRuleError as exc:
         status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
         if status_code is None:
@@ -284,6 +287,8 @@ async def remove_waitlist_entry_route(
 
     try:
         removed_entry = await remove_waitlist_entry(entry_id=id, org_id=org_id)
+    except SlotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WaitlistRuleError as exc:
         status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
         if status_code is None:
@@ -349,6 +354,8 @@ async def open_waitlist_offer_route(
             entry_id=id,
             org_id=org_id,
         )
+    except SlotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WaitlistRuleError as exc:
         status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
         if status_code is None:
@@ -395,6 +402,8 @@ async def decline_waitlist_offer_route(
 
     try:
         result = await decline_waitlist_offer(entry_id=id, org_id=org_id)
+    except SlotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WaitlistRuleError as exc:
         status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
         if status_code is None:
@@ -519,6 +528,8 @@ async def confirm_waitlist_offer_route(
             duration_minutes=int(procedure["duration_minutes"]),
             notes=payload.notes,
         )
+    except SlotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WaitlistRuleError as exc:
         status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
         if status_code is None:
@@ -614,6 +625,8 @@ async def mark_waitlist_notice_sent_route(
             entry_id=id,
             org_id=org_id,
         )
+    except SlotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WaitlistRuleError as exc:
         status_code = WAITLIST_ERROR_STATUS_MAP.get(exc.code)
         if status_code is None:

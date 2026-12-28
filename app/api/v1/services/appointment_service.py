@@ -7,6 +7,10 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.api.v1.services.concurrency_errors import (
+    SlotConflictError,
+    translate_db_conflict,
+)
 from app.api.v1.services.procedure_service import search_procedure_by_id
 from app.api.v1.services.professional_service import search_professional_by_user_id
 from app.api.v1.services.slot_lock import DEFAULT_SLOT_LOCK_TTL, slot_lock_key
@@ -48,40 +52,63 @@ async def create_appointment(organization_id: int, customer_id: int, professiona
         lock_key = slot_lock_key(professional_id, start_at)
         lock_token = acquire_slot_lock(lock_key, ttl=DEFAULT_SLOT_LOCK_TTL)
         if lock_token is None:
-            raise ValueError("Slot no longer available. Please try again.")
+            raise SlotConflictError("Slot no longer available. Please try again.")
 
         try:
-            # Check if the hour the user wants is available for booking
-            available_slots = await availability_service(organization_id, professional_id, procedure_id, start_at.date())
-            if start_at not in available_slots:
-                # If not, raise ValueError
-                raise ValueError("Selected time is not available.")
+            with translate_db_conflict():
+                async with engine.begin() as conn:
+                    await lock_professional(conn, professional_id)
 
-            # Get the procedure's official duration time
-            # and update the estimated end time for the appointment.
-            procedure = await search_procedure_by_id(procedure_id)
-            end_at = start_at + timedelta(minutes=procedure["duration_minutes"])
+                    # Check if the hour the user wants is available for booking
+                    available_slots = await availability_service(
+                        organization_id, professional_id, procedure_id, start_at.date()
+                    )
+                    if start_at not in available_slots:
+                        raise ValueError("Selected time is not available.")
 
-            # Insert
-            create_query = """
-            INSERT INTO appointments (organization_id, customer_id, professional_id, procedure_id, start_at, status, end_at, notes)
-            VALUES (:organization_id, :customer_id, :professional_id, :procedure_id, :start_at, :status, :end_at, :notes)
-            """
-            await conn.execute(text(create_query), {"organization_id": organization_id, "customer_id": customer_id,
-                                                    "professional_id": professional_id, "procedure_id": procedure_id,
-                                                    "start_at": start_at,"status": status, "end_at": end_at, "notes": notes})
-            # Get the recent appointment's id and return it
-            select_query = """
-            SELECT id FROM appointments
-            WHERE organization_id = :organization_id AND customer_id = :customer_id AND professional_id = :professional_id
-            AND procedure_id = :procedure_id AND start_at = :start_at
-            ORDER BY id DESC LIMIT 1
-            """
-            query = await conn.execute(text(select_query), {"organization_id": organization_id, "customer_id": customer_id, "professional_id": professional_id,
-                                                            "procedure_id": procedure_id, "start_at": start_at})
-            appointment_id = query.scalar()
+                    # Get the procedure's official duration time
+                    procedure = await search_procedure_by_id(procedure_id)
+                    end_at = start_at + timedelta(minutes=procedure["duration_minutes"])
 
-            return appointment_id
+                    # Insert
+                    create_query = """
+                    INSERT INTO appointments (organization_id, customer_id, professional_id, procedure_id, start_at, status, end_at, notes)
+                    VALUES (:organization_id, :customer_id, :professional_id, :procedure_id, :start_at, :status, :end_at, :notes)
+                    """
+                    await conn.execute(
+                        text(create_query),
+                        {
+                            "organization_id": organization_id,
+                            "customer_id": customer_id,
+                            "professional_id": professional_id,
+                            "procedure_id": procedure_id,
+                            "start_at": start_at,
+                            "status": status,
+                            "end_at": end_at,
+                            "notes": notes,
+                        },
+                    )
+
+                    # Get the recent appointment's id and return it
+                    select_query = """
+                    SELECT id FROM appointments
+                    WHERE organization_id = :organization_id AND customer_id = :customer_id AND professional_id = :professional_id
+                    AND procedure_id = :procedure_id AND start_at = :start_at
+                    ORDER BY id DESC LIMIT 1
+                    """
+                    query = await conn.execute(
+                        text(select_query),
+                        {
+                            "organization_id": organization_id,
+                            "customer_id": customer_id,
+                            "professional_id": professional_id,
+                            "procedure_id": procedure_id,
+                            "start_at": start_at,
+                        },
+                    )
+                    appointment_id = query.scalar()
+
+                    return appointment_id
         finally:
             release_slot_lock(lock_key, lock_token)
 
@@ -211,46 +238,47 @@ async def update_appointments(id: int, organization_id: int, customer_id: int,
         ValueError: If the updated time is unavailable for booking
     """
     from app.api.v1.services.availability_service import availability_service
-    async with engine.begin() as conn:
-        # Build dyanmic query where only the fields chosen are updated
-        updates = []
-        params = {"id": id}
+    with translate_db_conflict():
+        async with engine.begin() as conn:
+            # Build dyanmic query where only the fields chosen are updated
+            updates = []
+            params = {"id": id}
 
-        if start_at is not None and end_at is not None:
-            # Check if the hour the user wants is available for booking
-            available_slots = await availability_service(organization_id, professional_id, procedure_id, start_at.date())
-            if start_at not in available_slots:
-                # If not, raise ValueError
-                raise ValueError("Selected time is not available.")
+            if start_at is not None and end_at is not None:
+                # Check if the hour the user wants is available for booking
+                available_slots = await availability_service(organization_id, professional_id, procedure_id, start_at.date())
+                if start_at not in available_slots:
+                    # If not, raise ValueError
+                    raise ValueError("Selected time is not available.")
 
-            # Get the procedure's official duration time
-            # and update the estimated end time for the appointment.
-            procedure = await search_procedure_by_id(procedure_id)
-            end_at = start_at + timedelta(minutes=procedure["duration_minutes"])
+                # Get the procedure's official duration time
+                # and update the estimated end time for the appointment.
+                procedure = await search_procedure_by_id(procedure_id)
+                end_at = start_at + timedelta(minutes=procedure["duration_minutes"])
 
-            updates.append("start_at = :start_at")
-            params["start_at"] = start_at
+                updates.append("start_at = :start_at")
+                params["start_at"] = start_at
 
-            updates.append("end_at = :end_at")
-            params["end_at"] = end_at
+                updates.append("end_at = :end_at")
+                params["end_at"] = end_at
 
-        if status is not None:
-            updates.append("status = :status")
-            params["status"] = status
+            if status is not None:
+                updates.append("status = :status")
+                params["status"] = status
 
-        if notes is not None:
-            updates.append("notes = :notes")
-            params["notes"] = notes
+            if notes is not None:
+                updates.append("notes = :notes")
+                params["notes"] = notes
 
-        if not updates:
-            return None
+            if not updates:
+                return None
 
-        query = f"UPDATE appointments SET {', '.join(updates)} WHERE id = :id"
+            query = f"UPDATE appointments SET {', '.join(updates)} WHERE id = :id"
 
-        await conn.execute(text(query), params)
+            await conn.execute(text(query), params)
 
-        retrieve_query = await conn.execute(text("SELECT * FROM appointments WHERE id = :id"), {"id": id})
-        updated_app = retrieve_query.mappings().one_or_none()
+            retrieve_query = await conn.execute(text("SELECT * FROM appointments WHERE id = :id"), {"id": id})
+            updated_app = retrieve_query.mappings().one_or_none()
 
     return updated_app
 
@@ -264,10 +292,10 @@ async def appointment_completed(appointment_id: int) -> bool:
     Returns:
         bool: True when the update is successful
     """
-    async with engine.begin() as conn:
-        status = 'COMPLETED'
-        await conn.execute(text("UPDATE appointments SET status = :status WHERE id = :id"), {"status": status, "id": appointment_id})
-
+    with translate_db_conflict():
+        async with engine.begin() as conn:
+            status = 'COMPLETED'
+            await conn.execute(text("UPDATE appointments SET status = :status WHERE id = :id"), {"status": status, "id": appointment_id})
     return True
 
 async def appointment_canceled(
@@ -277,19 +305,19 @@ async def appointment_canceled(
     """
     Marks an appointment as canceled. Uses an existing connection if provided.
     """
-    if conn is not None:
-        await conn.execute(
-            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
-            {"id": appointment_id},
-        )
-        return True
+    with translate_db_conflict():
+        if conn is not None:
+            await conn.execute(
+                text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+                {"id": appointment_id},
+            )
+            return True
 
-    async with engine.begin() as new_conn:
-        await new_conn.execute(
-            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
-            {"id": appointment_id},
-        )
-
+        async with engine.begin() as new_conn:
+            await new_conn.execute(
+                text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+                {"id": appointment_id},
+            )
     return True
 
 async def cancel_appointment_with_waitlist(
@@ -304,18 +332,19 @@ async def cancel_appointment_with_waitlist(
 
     Returns (is_canceled, offered_entry_or_none).
     """
-    async with engine.begin() as conn:
-        await lock_professional(conn, int(appointment["professional_id"]))
-        await appointment_canceled(appointment["id"], conn=conn)
+    with translate_db_conflict():
+        async with engine.begin() as conn:
+            await lock_professional(conn, int(appointment["professional_id"]))
+            await appointment_canceled(appointment["id"], conn=conn)
 
-        offered_entry = await offer_next_eligible_for_slot(
-            org_id=int(appointment["organization_id"]),
-            professional_id=int(appointment["professional_id"]),
-            start_at=appointment["start_at"],
-            offer_minutes=offer_minutes,
-            now=now,
-            conn=conn,
-        )
+            offered_entry = await offer_next_eligible_for_slot(
+                org_id=int(appointment["organization_id"]),
+                professional_id=int(appointment["professional_id"]),
+                start_at=appointment["start_at"],
+                offer_minutes=offer_minutes,
+                now=now,
+                conn=conn,
+            )
 
     return True, offered_entry
 

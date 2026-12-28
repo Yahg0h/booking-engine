@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 
 from sqlalchemy import text
 
+from app.api.v1.services.concurrency_errors import translate_db_conflict
 from app.api.v1.services.permission_service import is_owner, is_root
 from app.api.v1.services.waitlist_service import (
     cancel_waitlist_entries_for_schedule_window,
@@ -501,57 +502,58 @@ async def approve_blackout_with_waitlist(
     - If REJECTED (or any status other than PENDING): raises ValueError (route -> 409).
     Returns (blackout_or_none, cancelled_waitlist_entries, was_transitioned).
     """
-    async with engine.begin() as conn:
-        blackout_res = await conn.execute(
-            text("SELECT * FROM blackouts WHERE id = :id"),
-            {"id": blackout_id},
-        )
-        blackout_row = blackout_res.mappings().one_or_none()
-        if blackout_row is None:
-            return None, [], False
+    with translate_db_conflict():
+        async with engine.begin() as conn:
+            blackout_res = await conn.execute(
+                text("SELECT * FROM blackouts WHERE id = :id"),
+                {"id": blackout_id},
+            )
+            blackout_row = blackout_res.mappings().one_or_none()
+            if blackout_row is None:
+                return None, [], False
 
-        professional_id = int(blackout_row["professional_id"])
+            professional_id = int(blackout_row["professional_id"])
 
-        # Lock professional first (global lock ordering)
-        await lock_professional(conn, professional_id)
+            # Lock professional first (global lock ordering)
+            await lock_professional(conn, professional_id)
 
-        # Re-read blackout with FOR UPDATE and validate status == PENDING
-        locked_bo_res = await conn.execute(
-            text("SELECT * FROM blackouts WHERE id = :id FOR UPDATE"),
-            {"id": blackout_id},
-        )
-        blackout = dict(locked_bo_res.mappings().one())
+            # Re-read blackout with FOR UPDATE and validate status == PENDING
+            locked_bo_res = await conn.execute(
+                text("SELECT * FROM blackouts WHERE id = :id FOR UPDATE"),
+                {"id": blackout_id},
+            )
+            blackout = dict(locked_bo_res.mappings().one())
 
-        if blackout["status"] == "ACCEPTED":
-            return blackout, [], False
+            if blackout["status"] == "ACCEPTED":
+                return blackout, [], False
 
-        if blackout["status"] != "PENDING":
-            raise ValueError(
-                f"Cannot approve blackout with status '{blackout['status']}'. Only PENDING blackouts can be approved."
+            if blackout["status"] != "PENDING":
+                raise ValueError(
+                    f"Cannot approve blackout with status '{blackout['status']}'. Only PENDING blackouts can be approved."
+                )
+
+            await conn.execute(
+                text("UPDATE blackouts SET status = 'ACCEPTED' WHERE id = :id AND status = 'PENDING'"),
+                {"id": blackout_id},
             )
 
-        await conn.execute(
-            text("UPDATE blackouts SET status = 'ACCEPTED' WHERE id = :id AND status = 'PENDING'"),
-            {"id": blackout_id},
-        )
+            # Cancel overlapping active waitlist entries in the same transaction
+            cancelled_entries = await cancel_waitlist_entries_for_schedule_window(
+                conn,
+                org_id=org_id,
+                professional_id=professional_id,
+                window_start=blackout["start_at"],
+                window_end=blackout["end_at"],
+                blackout_id=blackout_id,
+                actor_user_id=actor_user_id,
+                ip_address=ip_address,
+            )
 
-        # Cancel overlapping active waitlist entries in the same transaction
-        cancelled_entries = await cancel_waitlist_entries_for_schedule_window(
-            conn,
-            org_id=org_id,
-            professional_id=professional_id,
-            window_start=blackout["start_at"],
-            window_end=blackout["end_at"],
-            blackout_id=blackout_id,
-            actor_user_id=actor_user_id,
-            ip_address=ip_address,
-        )
-
-        updated_res = await conn.execute(
-            text("SELECT * FROM blackouts WHERE id = :id"),
-            {"id": blackout_id},
-        )
-        updated_blackout = dict(updated_res.mappings().one())
+            updated_res = await conn.execute(
+                text("SELECT * FROM blackouts WHERE id = :id"),
+                {"id": blackout_id},
+            )
+            updated_blackout = dict(updated_res.mappings().one())
 
     return updated_blackout, cancelled_entries, True
 
