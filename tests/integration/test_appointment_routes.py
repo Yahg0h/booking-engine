@@ -11,14 +11,18 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import text
 
+import app.database as db_module
 from app.api.v1.routes import appointments as appointments_route
 from app.api.v1.services import (
     appointment_service,
     customer_service,
     procedure_service,
     professional_service,
+    slot_lock,
 )
+from app.api.v1.services.datetime_utils import normalize_start_at
 from tests.conftest import (
     api_create_org,
     api_create_owner,
@@ -222,6 +226,99 @@ async def test_create_appointment_no_token_returns_401(client):
         "status": "SCHEDULED",
     })
     assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_patch_appointment_with_aware_microseconds_normalizes_and_avoids_type_error(client):
+    """
+    Reschedule / PATCH: Sending a timezone-aware start_at with microseconds
+    must not raise TypeError when compared against UTC-naive `now`, must return 200,
+    and must persist start_at in MySQL with microsecond == 0.
+    """
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    setup = await setup_appointment_prerequisites(client, root_headers)
+
+    # Create initial appointment at 14:00 UTC (3 days ahead)
+    initial_start = (
+        datetime.now(timezone.utc)
+        .replace(hour=14, minute=0, second=0, microsecond=0, tzinfo=None)
+        + timedelta(days=3)
+    )
+
+    with (
+        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
+        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+    ):
+        create_resp = await client.post(
+            "/v1/appointments",
+            json={
+                "organization_id": setup["org_id"],
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "start_at": initial_start.isoformat(),
+                "status": "SCHEDULED",
+            },
+            headers=setup["owner_headers"],
+        )
+    assert create_resp.status_code == 201, create_resp.text
+
+    async with db_module.engine.connect() as conn:
+        id_q = await conn.execute(
+            text(
+                """
+                SELECT id FROM appointments
+                WHERE organization_id = :org_id AND professional_id = :prof_id
+                ORDER BY id DESC LIMIT 1
+                """
+            ),
+            {"org_id": setup["org_id"], "prof_id": setup["prof_id"]},
+        )
+        appt_id = id_q.scalar()
+
+    # PATCH with timezone-aware UTC-3 datetime containing microseconds
+    # 08:00 UTC-3 == 11:00 UTC (clean slot before the 14:00 appointment)
+    tz_sp = timezone(timedelta(hours=-3))
+    new_start_sp = (
+        datetime.now(tz_sp)
+        .replace(hour=8, minute=0, second=0, microsecond=987654)
+        + timedelta(days=3)
+    )
+    expected_utc_naive = normalize_start_at(new_start_sp)
+    expected_end_utc_naive = expected_utc_naive + timedelta(minutes=30)
+
+    with (
+        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
+        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
+        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+    ):
+        patch_resp = await client.patch(
+            f"/v1/appointments/{appt_id}",
+            json={
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "start_at": new_start_sp.isoformat(),
+                "end_at": expected_end_utc_naive.isoformat(),
+            },
+            headers=setup["owner_headers"],
+        )
+
+    assert patch_resp.status_code == 200, patch_resp.text
+    body = patch_resp.json()
+    assert datetime.fromisoformat(body["start_at"]) == expected_utc_naive
+
+    # Verify MySQL persisted row has microsecond == 0
+    async with db_module.engine.connect() as conn:
+        row_q = await conn.execute(
+            text("SELECT start_at FROM appointments WHERE id = :id"),
+            {"id": appt_id},
+        )
+        persisted_start = row_q.scalar()
+
+    assert persisted_start == expected_utc_naive
+    assert persisted_start.microsecond == 0
 
 
 # ==========================================

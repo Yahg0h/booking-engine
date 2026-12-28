@@ -11,6 +11,7 @@ from app.api.v1.schemas.schemas import WaitlistEntryCreate, WaitlistOfferConfirm
 from app.api.v1.services.audit_service import get_ip_from_request, log_action
 from app.api.v1.services.auth_service import verify_user_token
 from app.api.v1.services.customer_service import search_customer_by_id
+from app.api.v1.services.datetime_utils import normalize_start_at
 from app.api.v1.services.procedure_service import search_procedure_by_id
 from app.api.v1.services.professional_service import search_professional_by_id
 from app.api.v1.services.user_service import search_user_by_id
@@ -211,8 +212,8 @@ async def create_waitlist_entry_route(
             detail="Professional or customer is inactive.",
         )
 
-    # Convert timezone-aware start_at to UTC-naive (project MySQL DATETIME convention)
-    slot_start = payload.start_at.astimezone(UTC).replace(tzinfo=None)
+    # Normalize start_at once at the API boundary (naive UTC, microseconds truncated)
+    slot_start = normalize_start_at(payload.start_at)
 
     try:
         created_entry = await create_waitlist_entry(
