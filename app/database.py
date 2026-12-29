@@ -23,12 +23,13 @@ def register_lock_wait_timeout(
 ) -> None:
     """
     Registers a physical connection listener on `async_engine.sync_engine`
-    to configure InnoDB row lock wait timeout per session.
+    to enforce UTC session timezone and InnoDB row lock wait timeout.
     """
     @event.listens_for(async_engine.sync_engine, "connect")
-    def _set_mysql_lock_timeout(dbapi_connection, connection_record) -> None:
+    def _set_mysql_session_defaults(dbapi_connection, connection_record) -> None:
         cursor = dbapi_connection.cursor()
         try:
+            cursor.execute("SET SESSION time_zone = '+00:00'")
             cursor.execute(f"SET SESSION innodb_lock_wait_timeout = {int(timeout_seconds)}")
         finally:
             cursor.close()

@@ -303,16 +303,15 @@ async def test_outbox_events_table_and_sweeper_indexes(client):
     try:
         async with db_module.engine.begin() as conn:
             # Seed 30 rows so InnoDB index selectivity clearly differentiates
-            # created_at vs updated_at range scans
+            # next_attempt_at vs updated_at range scans
             for idx in range(30):
                 status_val = "PENDING" if idx % 2 == 0 else "PROCESSING"
-                # Half recent (10s ago), half older than sweeper thresholds (300s ago)
                 age_seconds = 10 if idx < 15 else 300
                 await conn.execute(
                     text(
                         """
                         INSERT INTO outbox_events (
-                            event_type, aggregate_id, payload, status, created_at, updated_at
+                            event_type, aggregate_id, payload, status, next_attempt_at, updated_at
                         )
                         VALUES (
                             'APPOINTMENT_CANCELLED',
@@ -344,6 +343,7 @@ async def test_outbox_events_table_and_sweeper_indexes(client):
             assert pending_row["status"] == "PENDING"
             assert pending_row["retry_count"] == 0
             assert pending_row["created_at"] is not None
+            assert pending_row["next_attempt_at"] is not None
             assert pending_row["updated_at"] is not None
             assert pending_row["processed_at"] is None
 
@@ -358,12 +358,12 @@ async def test_outbox_events_table_and_sweeper_indexes(client):
                         """
                         EXPLAIN SELECT id FROM outbox_events
                         WHERE status = 'PENDING'
-                          AND created_at < NOW() - INTERVAL 25 SECOND
+                          AND next_attempt_at <= NOW() - INTERVAL 25 SECOND
                         """
                     )
                 )
             ).mappings().all()
-            assert explain_pending[0]["key"] == "idx_outbox_status_created"
+            assert explain_pending[0]["key"] == "idx_outbox_status_next_attempt"
 
             # Verify EXPLAIN uses exact index for PROCESSING sweeper query
             explain_processing = (

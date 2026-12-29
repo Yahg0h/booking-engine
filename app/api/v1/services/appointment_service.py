@@ -13,6 +13,11 @@ from app.api.v1.services.concurrency_errors import (
     SlotConflictError,
     translate_db_conflict,
 )
+from app.api.v1.services.outbox_service import (
+    EVENT_APPOINTMENT_SLOT_RELEASED,
+    dispatch_outbox_event,
+    insert_outbox_event,
+)
 from app.api.v1.services.procedure_service import search_procedure_by_id
 from app.api.v1.services.professional_locks import lock_professionals
 from app.api.v1.services.professional_service import search_professional_by_user_id
@@ -370,6 +375,7 @@ async def update_appointments(
             raise SlotConflictError("Slot is currently being updated. Please try again.")
         acquired_locks.append((key, token))
 
+    outbox_event_id: int | None = None
     try:
         with translate_db_conflict():
             async with engine.begin() as conn:
@@ -430,13 +436,8 @@ async def update_appointments(
                         },
                     )
                     dest_entries = [dict(r) for r in wl_res.mappings().all()]
-                    if resolve_slot_status(dest_entries) in (
-                        SlotState.OFFERED,
-                        SlotState.BLOCKED,
-                    ):
-                        raise SlotConflictError(
-                            "This time slot is reserved for the waitlist."
-                        )
+                    if resolve_slot_status(dest_entries) in (SlotState.OFFERED, SlotState.BLOCKED):
+                        raise SlotConflictError("This time slot is reserved for the waitlist.")
 
                     # Step 5: UPDATE old row to CANCELLED FIRST
                     await conn.execute(
@@ -478,12 +479,10 @@ async def update_appointments(
                     # Step 7: Offer freed origin slot to next eligible waitlist entry
                     if not is_same_slot:
                         settings = await get_organization_settings(int(organization_id))
-                        offer_minutes = (
-                            int(settings["waitlist_offer_minutes"]) if settings else 13
-                        )
+                        offer_minutes = int(settings["waitlist_offer_minutes"]) if settings else 13
                         now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
 
-                        await offer_next_eligible_for_slot(
+                        offered_entry = await offer_next_eligible_for_slot(
                             org_id=int(organization_id),
                             professional_id=initial_prof_id,
                             start_at=initial_start_at,
@@ -492,7 +491,23 @@ async def update_appointments(
                             conn=conn,
                         )
 
-                    # [Phase 10 hook] Outbox event for old freed slot
+                        # Step 10.1: Persist outbox event for freed origin slot inside same tx
+                        outbox_event_id = await insert_outbox_event(
+                            conn,
+                            event_type=EVENT_APPOINTMENT_SLOT_RELEASED,
+                            aggregate_id=id,
+                            payload={
+                                "appointment_id": id,
+                                "rescheduled_to_id": new_appointment_id,
+                                "organization_id": int(organization_id),
+                                "professional_id": initial_prof_id,
+                                "start_at": initial_start_at.isoformat(),
+                                "reason": "RESCHEDULED",
+                                "offered_waitlist_entry_id": (
+                                    int(offered_entry["id"]) if offered_entry is not None else None
+                                ),
+                            },
+                        )
 
                     retrieve_new = await conn.execute(
                         text("SELECT * FROM appointments WHERE id = :id"),
@@ -589,6 +604,11 @@ async def update_appointments(
             release_slot_lock(key, token)
 
     invalidate_pattern("cache:list_appointments:*")
+
+    # Dispatch outbox task after COMMIT
+    if outbox_event_id is not None:
+        dispatch_outbox_event(outbox_event_id)
+
     return result_dict
 
 async def appointment_completed(appointment_id: int) -> bool:
@@ -705,6 +725,7 @@ async def cancel_appointment_with_waitlist(
     if lock_token is None:
         raise SlotConflictError("Slot is currently being updated. Please try again.")
 
+    outbox_event_id: int | None = None
     try:
         with translate_db_conflict():
             async with engine.begin() as conn:
@@ -740,10 +761,31 @@ async def cancel_appointment_with_waitlist(
                     conn=conn,
                 )
 
+                # Step 10.1: Persist outbox event inside the same transaction
+                outbox_event_id = await insert_outbox_event(
+                    conn,
+                    event_type=EVENT_APPOINTMENT_SLOT_RELEASED,
+                    aggregate_id=appointment_id,
+                    payload={
+                        "appointment_id": appointment_id,
+                        "organization_id": int(current["organization_id"]),
+                        "professional_id": initial_prof_id,
+                        "start_at": initial_start_at.isoformat(),
+                        "reason": target_status,
+                        "offered_waitlist_entry_id": (
+                            int(offered_entry["id"]) if offered_entry is not None else None
+                        ),
+                    },
+                )
     finally:
         release_slot_lock(lock_key, lock_token)
 
     invalidate_pattern("cache:list_appointments:*")
+
+    # Dispatch outbox task after COMMIT
+    if outbox_event_id is not None:
+        dispatch_outbox_event(outbox_event_id)
+
     return True, offered_entry
 
 # Access verification function

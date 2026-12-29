@@ -89,7 +89,7 @@ services:
     image: booking_engine_app:latest
     container_name: booking_engine_worker
     restart: unless-stopped
-    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "-Q", "waitlist", "--loglevel=info"]
+    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "-Q", "waitlist,outbox", "--loglevel=info"]
     env_file:
       - .env
     environment:

@@ -403,13 +403,14 @@ async def test_appointment_completed_returns_true():
 @pytest.mark.asyncio
 async def test_appointment_canceled_returns_true():
     fake_app = make_fake_appointment({"status": "SCHEDULED"})
-    mock_conn = _make_conn(mapping_val=fake_app)
+    mock_conn = _make_conn(scalar_val=1, mapping_val=fake_app)
 
     with (
         patch("app.api.v1.services.appointment_service.search_appointment_by_id", new=AsyncMock(return_value=fake_app)),
         patch("app.api.v1.services.appointment_service.acquire_slot_lock", return_value="fake-token"),
         patch("app.api.v1.services.appointment_service.release_slot_lock"),
         patch("app.api.v1.services.appointment_service.invalidate_pattern"),
+        patch("app.api.v1.services.appointment_service.dispatch_outbox_event"),
         patch("app.api.v1.services.appointment_service.engine") as mock_engine,
     ):
         mock_engine.begin.return_value = mock_conn
