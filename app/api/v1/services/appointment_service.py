@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.api.v1.services.cache_service import invalidate_pattern
 from app.api.v1.services.concurrency_errors import (
+    InvalidAppointmentTransitionError,
     SlotConflictError,
     translate_db_conflict,
 )
@@ -296,29 +297,21 @@ async def update_appointments(
     notes: str | None,
 ) -> dict | None:
     """
-    Updates an appointment while enforcing locks and status transition rules:
-    - Transition to CANCELLED or NO_SHOW (without time reschedule) delegates to
-      the unified `cancel_appointment_with_waitlist` flow.
-    - Transition to COMPLETED locks and re-reads current status (must be SCHEDULED).
-    - Reopening CANCELLED/NO_SHOW -> SCHEDULED validates waitlist/availability and
-      relies on `uq_prof_active_slot` to prevent duplicate active bookings.
-    
-    Args:
-        id: The ID of the appointment to update
-        organization_id: The organization owning the appointment
-        customer_id: The customer ID associated with the appointment
-        professional_id: The professional assigned to the appointment
-        procedure_id: The procedure selected for the appointment
-        start_at: The new appointment start time (optional)
-        end_at: The new appointment end time (optional)
-        status: The new appointment status (optional)
-        notes: Updated appointment notes (optional)
-
-    Returns:
-        dict | None: The updated appointment record, or None if no fields were changed
-
-    Raises:
-        ValueError: If the updated time is unavailable for booking
+    Updates or reschedules an appointment:
+    - When `start_at` is provided (reschedule):
+      1. Acquires Redis locks for origin and destination slots (sorted lexicographically).
+      2. Locks origin and destination professionals via `lock_professionals`.
+      3. Locks & re-reads old appointment (`FOR UPDATE`), validating status == SCHEDULED.
+      4. Validates uncached destination availability and derives `end_at` from procedure.
+      5. Guards destination slot against active waitlist offers/queues (`resolve_slot_status`).
+      6. UPDATEs old appointment to CANCELLED (freeing `active_slot` BEFORE insert).
+      7. INSERTs new SCHEDULED appointment with `rescheduled_from_id = old_id`.
+      8. Offers freed origin slot to next eligible waitlist entry (when origin != destination).
+      9. [Phase 10 hook] Outbox event for old freed slot.
+    - When `start_at` is None:
+      - Delegates CANCELLED / NO_SHOW to unified cancellation flow.
+      - Enforces locks & state machine for COMPLETED, reopening, or note/customer edits.
+      - Returns None when no fields effectively changed (route converts None -> 422).
     """
     from app.api.v1.services.availability_service import availability_service
     from app.api.v1.services.organization_settings_service import (
@@ -327,14 +320,27 @@ async def update_appointments(
 
     status_value = status.value if hasattr(status, "value") else status
 
-    # Unchecked read to discover initial slot lock key
+    # Unchecked initial read to discover origin slot lock key
     existing = await search_appointment_by_id(id)
     if existing is None:
         return None
     existing_dict = dict(existing)
 
-    # Pure CANCELLED / NO_SHOW transition -> unified cancellation + waitlist flow
-    if status_value in ("CANCELLED", "NO_SHOW") and start_at is None:
+    initial_prof_id = int(existing_dict["professional_id"])
+    initial_start_at = existing_dict["start_at"]
+    target_prof_id = int(professional_id)
+
+    is_reschedule = (start_at is not None) or (target_prof_id != initial_prof_id)
+    effective_start_at = start_at if start_at is not None else initial_start_at
+
+    # Reject invalid status combined with reschedule (Rule #3)
+    if is_reschedule and status_value is not None and status_value != "SCHEDULED":
+        raise InvalidAppointmentTransitionError(
+            "Rescheduling an appointment requires status to be 'SCHEDULED' or omitted."
+        )
+
+    # 1. Pure CANCELLED / NO_SHOW transition (no reschedule)
+    if status_value in ("CANCELLED", "NO_SHOW") and not is_reschedule:
         settings = await get_organization_settings(int(existing_dict["organization_id"]))
         offer_minutes = int(settings["waitlist_offer_minutes"]) if settings else 13
         now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -349,13 +355,10 @@ async def update_appointments(
         updated = await search_appointment_by_id(id)
         return dict(updated) if updated is not None else None
 
-    initial_prof_id = int(existing_dict["professional_id"])
-    initial_start_at = existing_dict["start_at"]
-
     # Acquire Redis slot lock(s) in deterministic lexicographical order
     keys_to_lock = {slot_lock_key(initial_prof_id, initial_start_at)}
-    if start_at is not None:
-        keys_to_lock.add(slot_lock_key(int(professional_id), start_at))
+    if is_reschedule:
+        keys_to_lock.add(slot_lock_key(target_prof_id, effective_start_at))
     ordered_keys = sorted(keys_to_lock)
 
     acquired_locks: list[tuple[str, str]] = []
@@ -371,7 +374,7 @@ async def update_appointments(
         with translate_db_conflict():
             async with engine.begin() as conn:
                 # Global Lock Ordering: professionals first, then appointment FOR UPDATE
-                await lock_professionals(conn, [initial_prof_id, int(professional_id)])
+                await lock_professionals(conn, [initial_prof_id, target_prof_id])
 
                 current = await _lock_and_reload_appointment(
                     conn,
@@ -379,45 +382,37 @@ async def update_appointments(
                     expected_professional_id=initial_prof_id,
                     expected_start_at=initial_start_at,
                 )
-
                 current_status = current["status"]
-                is_reopening = (
-                    status_value == "SCHEDULED"
-                    and current_status in ("CANCELLED", "NO_SHOW")
-                )
 
-                # Validate status state machine
-                if status_value == "COMPLETED" and current_status != "SCHEDULED":
-                    raise SlotConflictError(
-                        f"Cannot mark appointment as COMPLETED from status '{current_status}'."
-                    )
-                if status_value == "SCHEDULED" and current_status == "COMPLETED":
-                    raise SlotConflictError("Cannot reopen a COMPLETED appointment.")
-
-                updates: list[str] = []
-                params: dict = {"id": id}
-
-                if customer_id != int(current["customer_id"]):
-                    updates.append("customer_id = :customer_id")
-                    params["customer_id"] = customer_id
-
-                if start_at is not None:
-                    available_slots = await availability_service(
-                        organization_id, professional_id, procedure_id, start_at.date()
-                    )
-                    if start_at not in available_slots:
-                        raise ValueError("Selected time is not available.")
+                # ========================================================
+                # PATH A: RESCHEDULE (new time OR new professional -> Cancel + Insert)
+                # ========================================================
+                if is_reschedule:
+                    if current_status != "SCHEDULED":
+                        raise SlotConflictError(
+                            f"Cannot reschedule appointment with status '{current_status}'."
+                        )
 
                     procedure = await search_procedure_by_id(procedure_id)
-                    computed_end_at = start_at + timedelta(minutes=procedure["duration_minutes"])
+                    computed_end_at = effective_start_at + timedelta(
+                        minutes=procedure["duration_minutes"]
+                    )
 
-                    updates.append("start_at = :start_at")
-                    params["start_at"] = start_at
-                    updates.append("end_at = :end_at")
-                    params["end_at"] = computed_end_at
+                    is_same_slot = (
+                        target_prof_id == initial_prof_id
+                        and effective_start_at == initial_start_at
+                    )
 
-                # Reopening CANCELLED/NO_SHOW -> SCHEDULED on the same slot must respect waitlist
-                if is_reopening and start_at is None:
+                    if not is_same_slot:
+                        available_slots = await availability_service(
+                            organization_id,
+                            target_prof_id,
+                            procedure_id,
+                            effective_start_at.date(),
+                        )
+                        if effective_start_at not in available_slots:
+                            raise SlotConflictError("Selected time is not available.")
+
                     wl_res = await conn.execute(
                         text(
                             """
@@ -430,33 +425,165 @@ async def update_appointments(
                         ),
                         {
                             "org_id": organization_id,
-                            "professional_id": initial_prof_id,
-                            "start_at": initial_start_at,
+                            "professional_id": target_prof_id,
+                            "start_at": effective_start_at,
                         },
                     )
-                    slot_entries = [dict(r) for r in wl_res.mappings().all()]
-                    if resolve_slot_status(slot_entries) in (SlotState.OFFERED, SlotState.BLOCKED):
-                        raise SlotConflictError("This time slot is reserved for the waitlist.")
+                    dest_entries = [dict(r) for r in wl_res.mappings().all()]
+                    if resolve_slot_status(dest_entries) in (
+                        SlotState.OFFERED,
+                        SlotState.BLOCKED,
+                    ):
+                        raise SlotConflictError(
+                            "This time slot is reserved for the waitlist."
+                        )
 
-                if status_value is not None:
-                    updates.append("status = :status")
-                    params["status"] = status_value
+                    # Step 5: UPDATE old row to CANCELLED FIRST
+                    await conn.execute(
+                        text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+                        {"id": id},
+                    )
 
-                if notes is not None:
-                    updates.append("notes = :notes")
-                    params["notes"] = notes
+                    # Step 6: INSERT new row pointing to old appointment via rescheduled_from_id
+                    new_notes = notes if notes is not None else current.get("notes")
 
-                if not updates:
-                    return None
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO appointments (
+                                organization_id, customer_id, professional_id, procedure_id,
+                                start_at, end_at, status, notes, rescheduled_from_id
+                            )
+                            VALUES (
+                                :organization_id, :customer_id, :professional_id, :procedure_id,
+                                :start_at, :end_at, 'SCHEDULED', :notes, :rescheduled_from_id
+                            )
+                            """
+                        ),
+                        {
+                            "organization_id": organization_id,
+                            "customer_id": customer_id,
+                            "professional_id": target_prof_id,
+                            "procedure_id": procedure_id,
+                            "start_at": effective_start_at,
+                            "end_at": computed_end_at,
+                            "notes": new_notes,
+                            "rescheduled_from_id": id,
+                        },
+                    )
 
-                query = f"UPDATE appointments SET {', '.join(updates)} WHERE id = :id"
-                await conn.execute(text(query), params)
+                    new_id_res = await conn.execute(text("SELECT LAST_INSERT_ID()"))
+                    new_appointment_id = int(new_id_res.scalar())
 
-                retrieve_query = await conn.execute(
-                    text("SELECT * FROM appointments WHERE id = :id"), {"id": id}
-                )
-                updated_app = retrieve_query.mappings().one_or_none()
-                result_dict = dict(updated_app) if updated_app is not None else None
+                    # Step 7: Offer freed origin slot to next eligible waitlist entry
+                    if not is_same_slot:
+                        settings = await get_organization_settings(int(organization_id))
+                        offer_minutes = (
+                            int(settings["waitlist_offer_minutes"]) if settings else 13
+                        )
+                        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+
+                        await offer_next_eligible_for_slot(
+                            org_id=int(organization_id),
+                            professional_id=initial_prof_id,
+                            start_at=initial_start_at,
+                            offer_minutes=offer_minutes,
+                            now=now_naive,
+                            conn=conn,
+                        )
+
+                    # [Phase 10 hook] Outbox event for old freed slot
+
+                    retrieve_new = await conn.execute(
+                        text("SELECT * FROM appointments WHERE id = :id"),
+                        {"id": new_appointment_id},
+                    )
+                    updated_app = retrieve_new.mappings().one_or_none()
+                    result_dict = dict(updated_app) if updated_app is not None else None
+
+                # ========================================================
+                # PATH B: METADATA / NON-RESCHEDULE STATUS UPDATE
+                # ========================================================
+                else:
+                    is_reopening = (
+                        status_value == "SCHEDULED"
+                        and current_status in ("CANCELLED", "NO_SHOW")
+                    )
+
+                    if status_value == "COMPLETED" and current_status != "SCHEDULED":
+                        raise SlotConflictError(
+                            f"Cannot mark appointment as COMPLETED from status '{current_status}'."
+                        )
+                    if status_value == "SCHEDULED" and current_status == "COMPLETED":
+                        raise SlotConflictError("Cannot reopen a COMPLETED appointment.")
+
+                    updates: list[str] = []
+                    params: dict = {"id": id}
+
+                    if customer_id != int(current["customer_id"]):
+                        updates.append("customer_id = :customer_id")
+                        params["customer_id"] = customer_id
+
+                    # Rule #2: Changing procedure without start_at recalculates end_at
+                    if int(procedure_id) != int(current["procedure_id"]):
+                        if current_status != "SCHEDULED":
+                            raise InvalidAppointmentTransitionError(
+                                f"Cannot change procedure on appointment with status '{current_status}'."
+                            )
+                        procedure = await search_procedure_by_id(procedure_id)
+                        recalculated_end_at = initial_start_at + timedelta(
+                            minutes=procedure["duration_minutes"]
+                        )
+                        updates.append("procedure_id = :procedure_id")
+                        params["procedure_id"] = procedure_id
+                        updates.append("end_at = :end_at")
+                        params["end_at"] = recalculated_end_at
+
+                    if is_reopening:
+                        wl_res = await conn.execute(
+                            text(
+                                """
+                                SELECT status FROM waitlist_entries
+                                WHERE org_id = :org_id
+                                  AND professional_id = :professional_id
+                                  AND start_at = :start_at
+                                  AND status IN ('IN_QUEUE', 'OFFERED')
+                                """
+                            ),
+                            {
+                                "org_id": organization_id,
+                                "professional_id": initial_prof_id,
+                                "start_at": initial_start_at,
+                            },
+                        )
+                        slot_entries = [dict(r) for r in wl_res.mappings().all()]
+                        if resolve_slot_status(slot_entries) in (
+                            SlotState.OFFERED,
+                            SlotState.BLOCKED,
+                        ):
+                            raise SlotConflictError(
+                                "This time slot is reserved for the waitlist."
+                            )
+
+                    if status_value is not None and status_value != current_status:
+                        updates.append("status = :status")
+                        params["status"] = status_value
+
+                    if notes is not None and notes != current.get("notes"):
+                        updates.append("notes = :notes")
+                        params["notes"] = notes
+
+                    if not updates:
+                        return None
+
+                    query = f"UPDATE appointments SET {', '.join(updates)} WHERE id = :id"
+                    await conn.execute(text(query), params)
+
+                    retrieve_query = await conn.execute(
+                        text("SELECT * FROM appointments WHERE id = :id"), {"id": id}
+                    )
+                    updated_app = retrieve_query.mappings().one_or_none()
+                    result_dict = dict(updated_app) if updated_app is not None else None
     finally:
         for key, token in reversed(acquired_locks):
             release_slot_lock(key, token)

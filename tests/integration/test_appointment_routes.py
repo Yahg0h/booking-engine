@@ -215,13 +215,16 @@ async def test_patch_appointment_with_aware_microseconds_normalizes_and_avoids_t
 
     assert patch_resp.status_code == 200, patch_resp.text
     body = patch_resp.json()
+    new_appt_id = int(body["id"])
+    assert new_appt_id != appt_id
+    assert int(body["rescheduled_from_id"]) == appt_id
     assert datetime.fromisoformat(body["start_at"]) == expected_utc_naive
 
-    # Verify MySQL persisted row has microsecond == 0
+    # Verify MySQL persisted new row has microsecond == 0
     async with db_module.engine.connect() as conn:
         row_q = await conn.execute(
             text("SELECT start_at FROM appointments WHERE id = :id"),
-            {"id": appt_id},
+            {"id": new_appt_id},
         )
         persisted_start = row_q.scalar()
 

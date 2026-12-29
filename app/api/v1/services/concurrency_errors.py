@@ -20,6 +20,13 @@ class SlotConflictError(ValueError):
     """
 
 
+class InvalidAppointmentTransitionError(ValueError):
+    """
+    Raised when an appointment update/reschedule payload violates domain constraints
+    and should be rejected with HTTP 422 Unprocessable Entity.
+    """
+
+
 def _extract_mysql_error_code(exc: BaseException) -> int | None:
     orig = getattr(exc, "orig", None)
     args = getattr(orig, "args", ())

@@ -408,12 +408,13 @@ async def test_patch_with_start_at_only_derives_end_at_and_end_at_without_start_
             headers=setup["owner_headers"],
         )
         assert ok_resp.status_code == 200
+        new_id = int(ok_resp.json()["id"])
 
     async with db_module.engine.connect() as conn:
         row = (
             await conn.execute(
                 text("SELECT start_at, end_at FROM appointments WHERE id = :id"),
-                {"id": appt_id},
+                {"id": new_id},
             )
         ).mappings().one()
 
