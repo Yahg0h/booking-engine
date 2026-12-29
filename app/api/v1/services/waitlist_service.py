@@ -71,9 +71,9 @@ async def _fetch_slot_facts(
             """
             SELECT customer_id FROM appointments
             WHERE organization_id = :org_id
-              AND professional_id = :professional_id
-              AND start_at = :start_at
-              AND status != 'CANCELLED'
+                AND professional_id = :professional_id
+                AND start_at = :start_at
+                AND status IN ('SCHEDULED', 'COMPLETED')
             """
         ),
         {
@@ -649,10 +649,10 @@ async def confirm_waitlist_offer(
                         """
                         SELECT * FROM appointments
                         WHERE organization_id = :org_id
-                        AND professional_id = :professional_id
-                        AND customer_id = :customer_id
-                        AND start_at = :start_at
-                        AND status != 'CANCELLED'
+                            AND professional_id = :professional_id
+                            AND customer_id = :customer_id
+                            AND start_at = :start_at
+                            AND status IN ('SCHEDULED', 'COMPLETED')
                         ORDER BY id DESC LIMIT 1
                         """
                     ),

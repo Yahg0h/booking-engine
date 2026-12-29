@@ -250,6 +250,13 @@ async def update_appointment(request: Request, id: int, appointment: Appointment
         if appointment.start_at is not None
         else None
     )
+
+    if appointment.end_at is not None and normalized_start_at is None:
+        raise HTTPException(
+            status_code=422,
+            detail="end_at cannot be provided without start_at.",
+        )
+
     now = normalize_start_at(datetime.now(timezone.utc))
 
     # If the date is in the past, raise 422
