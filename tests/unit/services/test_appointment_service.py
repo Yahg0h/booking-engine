@@ -80,22 +80,25 @@ async def test_create_appointment_lock_failed_raises_value_error():
 async def test_create_appointment_slot_unavailable_raises_value_error():
     """If requested start_at is not in available_slots, raise ValueError."""
     now = datetime.now()
+    mock_conn = _make_conn(all_val=[])
 
     with (
         patch("app.api.v1.services.appointment_service.acquire_slot_lock", return_value="fake-uuid-token") as mock_acq,
         patch("app.api.v1.services.appointment_service.release_slot_lock") as mock_rel,
         patch("app.api.v1.services.availability_service.availability_service", new=AsyncMock(return_value=[])),
+        patch("app.api.v1.services.appointment_service.engine") as mock_engine,
     ):
-        with patch("app.api.v1.services.appointment_service.engine"):
-            with pytest.raises(ValueError, match="Selected time is not available"):
-                await create_appointment(
-                    organization_id=10,
-                    customer_id=1,
-                    professional_id=1,
-                    procedure_id=1,
-                    start_at=now,
-                    status="SCHEDULED",
-                )
+        mock_engine.begin.return_value = mock_conn
+
+        with pytest.raises(ValueError, match="Selected time is not available"):
+            await create_appointment(
+                organization_id=10,
+                customer_id=1,
+                professional_id=1,
+                procedure_id=1,
+                start_at=now,
+                status="SCHEDULED",
+            )
 
     mock_rel.assert_called_once_with(mock_acq.call_args[0][0], "fake-uuid-token")
 
@@ -127,6 +130,103 @@ async def test_create_appointment_success():
 
     assert result == 77
     mock_rel.assert_called_once_with(mock_acq.call_args[0][0], "fake-uuid-token")
+
+
+@pytest.mark.asyncio
+async def test_create_appointment_execution_order():
+    """
+    Verifies exact execution sequence:
+    1. Acquire Redis slot lock (outside DB transaction)
+    2. Open DB transaction (`engine.begin`)
+    3. Lock professional row (`lock_professionals`)
+    4. Check waitlist offer/queue (`resolve_slot_status`)
+    5. Check availability & INSERT appointment
+    6. COMMIT transaction
+    7. Release Redis lock in `finally`
+    8. Invalidate cache after COMMIT
+    """
+    events: list[str] = []
+    target_start = datetime(2026, 12, 28, 10, 0, 0)
+    fake_procedure = {"id": 1, "duration_minutes": 30}
+
+    def fake_acquire(key, ttl=8):
+        events.append("1_redis_acquire")
+        return "token-123"
+
+    def fake_release(key, token):
+        events.append("7_redis_release")
+        return True
+
+    async def fake_lock_profs(conn, ids):
+        events.append("3_db_lock_professionals")
+        return ids
+
+    async def fake_availability(*args, **kwargs):
+        events.append("4b_check_availability")
+        return [target_start]
+
+    def fake_invalidate(pattern):
+        events.append("8_invalidate_cache")
+        return 1
+
+    mock_result = MagicMock()
+    mock_result.scalar.return_value = 99
+    mock_result.mappings.return_value.all.return_value = []
+
+    mock_conn = AsyncMock()
+
+    async def fake_execute(stmt, params=None):
+        sql_str = str(stmt)
+        if "FROM waitlist_entries" in sql_str:
+            events.append("4a_check_waitlist")
+        elif "INSERT INTO appointments" in sql_str:
+            events.append("5_db_insert")
+        return mock_result
+
+    mock_conn.execute = AsyncMock(side_effect=fake_execute)
+
+    class FakeBeginCtx:
+        async def __aenter__(self):
+            events.append("2_tx_begin")
+            return mock_conn
+
+        async def __aexit__(self, exc_type, exc, tb):
+            if exc_type is None:
+                events.append("6_tx_commit")
+            return False
+
+    with (
+        patch("app.api.v1.services.appointment_service.acquire_slot_lock", side_effect=fake_acquire),
+        patch("app.api.v1.services.appointment_service.release_slot_lock", side_effect=fake_release),
+        patch("app.api.v1.services.appointment_service.lock_professionals", side_effect=fake_lock_profs),
+        patch("app.api.v1.services.availability_service.availability_service", side_effect=fake_availability),
+        patch("app.api.v1.services.appointment_service.search_procedure_by_id", new=AsyncMock(return_value=fake_procedure)),
+        patch("app.api.v1.services.appointment_service.invalidate_pattern", side_effect=fake_invalidate),
+        patch("app.api.v1.services.appointment_service.engine") as mock_engine,
+    ):
+        mock_engine.begin.return_value = FakeBeginCtx()
+
+        appt_id = await create_appointment(
+            organization_id=10,
+            customer_id=1,
+            professional_id=5,
+            procedure_id=1,
+            start_at=target_start,
+            status="SCHEDULED",
+        )
+
+    assert appt_id == 99
+    assert events == [
+        "1_redis_acquire",
+        "2_tx_begin",
+        "3_db_lock_professionals",
+        "4a_check_waitlist",
+        "4b_check_availability",
+        "5_db_insert",
+        "6_tx_commit",
+        "7_redis_release",
+        "8_invalidate_cache",
+    ]
 
 
 # ==========================================

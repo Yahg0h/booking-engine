@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.api.v1.services.cache_service import invalidate_pattern
 from app.api.v1.services.concurrency_errors import (
     SlotConflictError,
     translate_db_conflict,
@@ -18,6 +19,7 @@ from app.api.v1.services.slot_lock import DEFAULT_SLOT_LOCK_TTL, slot_lock_key
 from app.api.v1.services.slot_lock import acquire as acquire_slot_lock
 from app.api.v1.services.slot_lock import release as release_slot_lock
 from app.api.v1.services.user_service import search_user_by_id
+from app.api.v1.services.waitlist_rules import SlotState, resolve_slot_status
 from app.api.v1.services.waitlist_service import offer_next_eligible_for_slot
 from app.database import engine
 
@@ -45,70 +47,105 @@ async def create_appointment(organization_id: int, customer_id: int, professiona
         ValueError: If the requested time slot is no longer available
     """
     from app.api.v1.services.availability_service import availability_service
-    async with engine.begin() as conn:
-        # Acquire token-owned distributed lock to prevent race condition
-        lock_key = slot_lock_key(professional_id, start_at)
-        lock_token = acquire_slot_lock(lock_key, ttl=DEFAULT_SLOT_LOCK_TTL)
-        if lock_token is None:
-            raise SlotConflictError("Slot no longer available. Please try again.")
 
-        try:
-            with translate_db_conflict():
-                async with engine.begin() as conn:
-                    await lock_professionals(conn, [professional_id])
+    # Acquire distributed Redis lock before opening DB transaction
+    lock_key = slot_lock_key(professional_id, start_at)
+    lock_token = acquire_slot_lock(lock_key, ttl=DEFAULT_SLOT_LOCK_TTL)
+    if lock_token is None:
+        raise SlotConflictError("Slot no longer available. Please try again.")
 
-                    # Check if the hour the user wants is available for booking
-                    available_slots = await availability_service(
-                        organization_id, professional_id, procedure_id, start_at.date()
-                    )
-                    if start_at not in available_slots:
-                        raise ValueError("Selected time is not available.")
+    try:
+        with translate_db_conflict():
+            # Open DB transaction
+            async with engine.begin() as conn:
+                # Lock professional row first so subsequent reads see post-lock state
+                await lock_professionals(conn, [professional_id])
 
-                    # Get the procedure's official duration time
-                    procedure = await search_procedure_by_id(procedure_id)
-                    end_at = start_at + timedelta(minutes=procedure["duration_minutes"])
+                # Check active waitlist offers/queue inside critical section
+                wl_res = await conn.execute(
+                    text(
+                        """
+                        SELECT status FROM waitlist_entries
+                        WHERE org_id = :org_id
+                          AND professional_id = :professional_id
+                          AND start_at = :start_at
+                          AND status IN ('IN_QUEUE', 'OFFERED')
+                        """
+                    ),
+                    {
+                        "org_id": organization_id,
+                        "professional_id": professional_id,
+                        "start_at": start_at,
+                    },
+                )
+                slot_entries = [dict(r) for r in wl_res.mappings().all()]
+                slot_state = resolve_slot_status(slot_entries)
+                if slot_state in (SlotState.OFFERED, SlotState.BLOCKED):
+                    raise SlotConflictError("This time slot is reserved for the waitlist.")
 
-                    # Insert
-                    create_query = """
-                    INSERT INTO appointments (organization_id, customer_id, professional_id, procedure_id, start_at, status, end_at, notes)
-                    VALUES (:organization_id, :customer_id, :professional_id, :procedure_id, :start_at, :status, :end_at, :notes)
-                    """
-                    await conn.execute(
-                        text(create_query),
-                        {
-                            "organization_id": organization_id,
-                            "customer_id": customer_id,
-                            "professional_id": professional_id,
-                            "procedure_id": procedure_id,
-                            "start_at": start_at,
-                            "status": status,
-                            "end_at": end_at,
-                            "notes": notes,
-                        },
-                    )
+                # Final uncached availability check & INSERT
+                available_slots = await availability_service(
+                    organization_id, professional_id, procedure_id, start_at.date()
+                )
+                if start_at not in available_slots:
+                    raise ValueError("Selected time is not available.")
 
-                    # Get the recent appointment's id and return it
-                    select_query = """
-                    SELECT id FROM appointments
-                    WHERE organization_id = :organization_id AND customer_id = :customer_id AND professional_id = :professional_id
-                    AND procedure_id = :procedure_id AND start_at = :start_at
-                    ORDER BY id DESC LIMIT 1
-                    """
-                    query = await conn.execute(
-                        text(select_query),
-                        {
-                            "organization_id": organization_id,
-                            "customer_id": customer_id,
-                            "professional_id": professional_id,
-                            "procedure_id": procedure_id,
-                            "start_at": start_at,
-                        },
-                    )
-                    appointment_id = query.scalar()
+                procedure = await search_procedure_by_id(procedure_id)
+                end_at = start_at + timedelta(minutes=procedure["duration_minutes"])
 
-                    return appointment_id
-        finally:
-            release_slot_lock(lock_key, lock_token)
+                create_query = """
+                INSERT INTO appointments (
+                    organization_id, customer_id, professional_id, procedure_id,
+                    start_at, status, end_at, notes
+                )
+                VALUES (
+                    :organization_id, :customer_id, :professional_id, :procedure_id,
+                    :start_at, :status, :end_at, :notes
+                )
+                """
+                await conn.execute(
+                    text(create_query),
+                    {
+                        "organization_id": organization_id,
+                        "customer_id": customer_id,
+                        "professional_id": professional_id,
+                        "procedure_id": procedure_id,
+                        "start_at": start_at,
+                        "status": status,
+                        "end_at": end_at,
+                        "notes": notes,
+                    },
+                )
+
+                select_query = """
+                SELECT id FROM appointments
+                WHERE organization_id = :organization_id
+                  AND customer_id = :customer_id
+                  AND professional_id = :professional_id
+                  AND procedure_id = :procedure_id
+                  AND start_at = :start_at
+                ORDER BY id DESC LIMIT 1
+                """
+                query = await conn.execute(
+                    text(select_query),
+                    {
+                        "organization_id": organization_id,
+                        "customer_id": customer_id,
+                        "professional_id": professional_id,
+                        "procedure_id": procedure_id,
+                        "start_at": start_at,
+                    },
+                )
+                appointment_id = query.scalar()
+
+    finally:
+        # Release Redis lock after COMMIT or ROLLBACK
+        release_slot_lock(lock_key, lock_token)
+
+    # Invalidate cached appointment listings post-COMMIT
+    invalidate_pattern("cache:list_appointments:*")
+
+    return appointment_id
 
 async def search_appointment_by_id(appointment_id: int) -> dict | None:
     """
