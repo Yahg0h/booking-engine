@@ -10,8 +10,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.api.v1.services.audit_service import log_action_with_conn
-from app.api.v1.services.concurrency_errors import translate_db_conflict
+from app.api.v1.services.cache_service import invalidate_pattern
+from app.api.v1.services.concurrency_errors import (
+    SlotConflictError,
+    translate_db_conflict,
+)
 from app.api.v1.services.professional_locks import lock_professionals
+from app.api.v1.services.slot_lock import DEFAULT_SLOT_LOCK_TTL, slot_lock_key
+from app.api.v1.services.slot_lock import acquire as acquire_slot_lock
+from app.api.v1.services.slot_lock import release as release_slot_lock
 from app.api.v1.services.waitlist_rules import (
     NOTIFIABLE_EXIT_REASONS,
     WaitlistRuleError,
@@ -465,120 +472,141 @@ async def decline_waitlist_offer(
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
-    with translate_db_conflict():
-        async with engine.begin() as conn:
-            # Initial lookup to get professional_id before locking parent row
-            lookup_res = await conn.execute(
-                text(
-                    """
-                    SELECT professional_id FROM waitlist_entries
-                    WHERE id = :id AND org_id = :org_id
-                    """
-                ),
-                {"id": entry_id, "org_id": org_id},
-            )
-            lookup_row = lookup_res.mappings().one_or_none()
-            if lookup_row is None:
-                return None
+    # Unchecked lookup to discover professional_id and start_at for slot lock key
+    async with engine.connect() as lookup_conn:
+        lookup_res = await lookup_conn.execute(
+            text(
+                """
+                SELECT professional_id, start_at FROM waitlist_entries
+                WHERE id = :id AND org_id = :org_id
+                """
+            ),
+            {"id": entry_id, "org_id": org_id},
+        )
+        lookup_row = lookup_res.mappings().one_or_none()
+        if lookup_row is None:
+            return None
 
-            professional_id = int(lookup_row["professional_id"])
-            await lock_professionals(conn, [professional_id])
+    professional_id = int(lookup_row["professional_id"])
+    initial_start_at = lookup_row["start_at"]
 
-            # Re-read entry with FOR UPDATE after acquiring professional lock
-            entry_res = await conn.execute(
-                text(
-                    """
-                    SELECT * FROM waitlist_entries
-                    WHERE id = :id AND org_id = :org_id
-                    FOR UPDATE
-                    """
-                ),
-                {"id": entry_id, "org_id": org_id},
-            )
-            entry_row = entry_res.mappings().one_or_none()
-            if entry_row is None:
-                return None
+    # Acquire Redis slot lock BEFORE opening DB transaction (Global Lock Ordering #1)
+    lock_key = slot_lock_key(professional_id, initial_start_at)
+    lock_token = acquire_slot_lock(lock_key, ttl=DEFAULT_SLOT_LOCK_TTL)
+    if lock_token is None:
+        raise SlotConflictError("Slot is currently being updated. Please try again.")
 
-            entry = dict(entry_row)
+    try:
+        with translate_db_conflict():
+            async with engine.begin() as conn:
+                # Lock professional row (Global Lock Ordering #2)
+                await lock_professionals(conn, [professional_id])
 
-            if entry["status"] != "OFFERED":
-                raise WaitlistRuleError(
-                    "ENTRY_NOT_OFFERED",
-                    "Only entries with an active offer (OFFERED) can be declined.",
+                # Re-read entry with FOR UPDATE after acquiring professional lock (Global Lock Ordering #3)
+                entry_res = await conn.execute(
+                    text(
+                        """
+                        SELECT * FROM waitlist_entries
+                        WHERE id = :id AND org_id = :org_id
+                        FOR UPDATE
+                        """
+                    ),
+                    {"id": entry_id, "org_id": org_id},
+                )
+                entry_row = entry_res.mappings().one_or_none()
+                if entry_row is None:
+                    return None
+
+                entry = dict(entry_row)
+                if (
+                    int(entry["professional_id"]) != professional_id
+                    or entry["start_at"] != initial_start_at
+                ):
+                    raise SlotConflictError("Waitlist entry slot changed concurrently.")
+
+                if entry["status"] != "OFFERED":
+                    raise WaitlistRuleError(
+                        "ENTRY_NOT_OFFERED",
+                        "Only entries with an active offer (OFFERED) can be declined.",
+                    )
+
+                if entry["expires_at"] is not None and entry["expires_at"] <= current_time:
+                    raise WaitlistRuleError(
+                        "OFFER_EXPIRED",
+                        "This offer has already expired and can no longer be accepted.",
+                    )
+
+                settings_res = await conn.execute(
+                    text(
+                        """
+                        SELECT waitlist_max_attempts, waitlist_offer_minutes, waitlist_cooldown_minutes
+                        FROM organization_settings
+                        WHERE organization_id = :org_id
+                        """
+                    ),
+                    {"org_id": org_id},
+                )
+                org_settings = settings_res.mappings().one()
+
+                resolution = resolve_offer_expiration(
+                    entry,
+                    was_viewed=True,
+                    max_attempts=int(org_settings["waitlist_max_attempts"]),
+                    cooldown_minutes=int(org_settings["waitlist_cooldown_minutes"]),
+                    now=current_time,
                 )
 
-            if entry["expires_at"] is not None and entry["expires_at"] <= current_time:
-                raise WaitlistRuleError(
-                    "OFFER_EXPIRED",
-                    "This offer has already expired and can no longer be accepted.",
+                update_res = await conn.execute(
+                    text(
+                        """
+                        UPDATE waitlist_entries
+                        SET status = :status,
+                            attempts = :attempts,
+                            unseen_expirations = :unseen_expirations,
+                            exit_reason = :exit_reason,
+                            joined_at = :joined_at,
+                            expires_at = :expires_at,
+                            next_offer_at = :next_offer_at,
+                            viewed_at = :viewed_at
+                        WHERE id = :id
+                          AND org_id = :org_id
+                          AND status = 'OFFERED'
+                        """
+                    ),
+                    {
+                        "id": entry_id,
+                        "org_id": org_id,
+                        **resolution,
+                    },
+                )
+                if update_res.rowcount == 0:
+                    raise WaitlistRuleError(
+                        "ENTRY_NOT_OFFERED",
+                        "The offer is no longer active due to a concurrent update.",
+                    )
+
+                declined_res = await conn.execute(
+                    text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                    {"id": entry_id, "org_id": org_id},
+                )
+                declined_entry = dict(declined_res.mappings().one())
+
+                # Immediately offer the freed slot to the next eligible customer in queue
+                next_offered = await offer_next_eligible_for_slot(
+                    org_id=org_id,
+                    professional_id=professional_id,
+                    start_at=declined_entry["start_at"],
+                    offer_minutes=int(org_settings["waitlist_offer_minutes"]),
+                    now=current_time,
+                    conn=conn,
                 )
 
-            settings_res = await conn.execute(
-                text(
-                    """
-                    SELECT waitlist_max_attempts, waitlist_offer_minutes, waitlist_cooldown_minutes
-                    FROM organization_settings
-                    WHERE organization_id = :org_id
-                    """
-                ),
-                {"org_id": org_id},
-            )
-            org_settings = settings_res.mappings().one()
+                result_tuple = (declined_entry, next_offered)
+    finally:
+        release_slot_lock(lock_key, lock_token)
 
-            resolution = resolve_offer_expiration(
-                entry,
-                was_viewed=True,
-                max_attempts=int(org_settings["waitlist_max_attempts"]),
-                cooldown_minutes=int(org_settings["waitlist_cooldown_minutes"]),
-                now=current_time,
-            )
-
-            update_res = await conn.execute(
-                text(
-                    """
-                    UPDATE waitlist_entries
-                    SET status = :status,
-                        attempts = :attempts,
-                        unseen_expirations = :unseen_expirations,
-                        exit_reason = :exit_reason,
-                        joined_at = :joined_at,
-                        expires_at = :expires_at,
-                        next_offer_at = :next_offer_at,
-                        viewed_at = :viewed_at
-                    WHERE id = :id
-                    AND org_id = :org_id
-                    AND status = 'OFFERED'
-                    """
-                ),
-                {
-                    "id": entry_id,
-                    "org_id": org_id,
-                    **resolution,
-                },
-            )
-            if update_res.rowcount == 0:
-                raise WaitlistRuleError(
-                    "ENTRY_NOT_OFFERED",
-                    "The offer is no longer active due to a concurrent update.",
-                )
-
-            declined_res = await conn.execute(
-                text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
-                {"id": entry_id, "org_id": org_id},
-            )
-            declined_entry = dict(declined_res.mappings().one())
-
-            # Immediately offer the freed slot to the next eligible customer in queue
-            next_offered = await offer_next_eligible_for_slot(
-                org_id=org_id,
-                professional_id=professional_id,
-                start_at=declined_entry["start_at"],
-                offer_minutes=int(org_settings["waitlist_offer_minutes"]),
-                now=current_time,
-                conn=conn,
-            )
-
-            return declined_entry, next_offered
+    invalidate_pattern("cache:list_appointments:*")
+    return result_tuple
 
 async def confirm_waitlist_offer(
     *,
@@ -608,203 +636,226 @@ async def confirm_waitlist_offer(
     """
     current_time = now or datetime.now(UTC).replace(tzinfo=None)
 
-    with translate_db_conflict():
-        async with engine.begin() as conn:
-            lookup_res = await conn.execute(
-                text(
-                    """
-                    SELECT professional_id FROM waitlist_entries
-                    WHERE id = :id AND org_id = :org_id
-                    """
-                ),
-                {"id": entry_id, "org_id": org_id},
-            )
-            lookup_row = lookup_res.mappings().one_or_none()
-            if lookup_row is None:
-                return None
+    # 1. Unchecked lookup to discover professional_id and start_at for slot lock key
+    async with engine.connect() as lookup_conn:
+        lookup_res = await lookup_conn.execute(
+            text(
+                """
+                SELECT professional_id, start_at FROM waitlist_entries
+                WHERE id = :id AND org_id = :org_id
+                """
+            ),
+            {"id": entry_id, "org_id": org_id},
+        )
+        lookup_row = lookup_res.mappings().one_or_none()
+        if lookup_row is None:
+            return None
 
-            professional_id = int(lookup_row["professional_id"])
-            await lock_professionals(conn, [professional_id])
+    professional_id = int(lookup_row["professional_id"])
+    initial_start_at = lookup_row["start_at"]
 
-            entry_res = await conn.execute(
-                text(
-                    """
-                    SELECT * FROM waitlist_entries
-                    WHERE id = :id AND org_id = :org_id
-                    FOR UPDATE
-                    """
-                ),
-                {"id": entry_id, "org_id": org_id},
-            )
-            entry_row = entry_res.mappings().one_or_none()
-            if entry_row is None:
-                return None
+    # 2. Acquire Redis slot lock BEFORE opening DB transaction (Global Lock Ordering #1)
+    lock_key = slot_lock_key(professional_id, initial_start_at)
+    lock_token = acquire_slot_lock(lock_key, ttl=DEFAULT_SLOT_LOCK_TTL)
+    if lock_token is None:
+        raise SlotConflictError("Slot is currently being updated. Please try again.")
 
-            entry = dict(entry_row)
+    try:
+        with translate_db_conflict():
+            async with engine.begin() as conn:
+                # 3. Lock professional row (Global Lock Ordering #2)
+                await lock_professionals(conn, [professional_id])
 
-            # Idempotent 200 retry path when entry is already CONFIRMED
-            if entry["status"] == "CONFIRMED":
-                existing_appt_res = await conn.execute(
+                # 4. Re-read waitlist entry with FOR UPDATE (Global Lock Ordering #3)
+                entry_res = await conn.execute(
+                    text(
+                        """
+                        SELECT * FROM waitlist_entries
+                        WHERE id = :id AND org_id = :org_id
+                        FOR UPDATE
+                        """
+                    ),
+                    {"id": entry_id, "org_id": org_id},
+                )
+                entry_row = entry_res.mappings().one_or_none()
+                if entry_row is None:
+                    return None
+
+                entry = dict(entry_row)
+                if (
+                    int(entry["professional_id"]) != professional_id
+                    or entry["start_at"] != initial_start_at
+                ):
+                    raise SlotConflictError("Waitlist entry slot changed concurrently.")
+
+                # Idempotent 200 retry path when entry is already CONFIRMED
+                if entry["status"] == "CONFIRMED":
+                    existing_appt_res = await conn.execute(
+                        text(
+                            """
+                            SELECT * FROM appointments
+                            WHERE organization_id = :org_id
+                              AND professional_id = :professional_id
+                              AND customer_id = :customer_id
+                              AND start_at = :start_at
+                              AND status IN ('SCHEDULED', 'COMPLETED')
+                            ORDER BY id DESC LIMIT 1
+                            """
+                        ),
+                        {
+                            "org_id": org_id,
+                            "professional_id": professional_id,
+                            "customer_id": entry["customer_id"],
+                            "start_at": entry["start_at"],
+                        },
+                    )
+                    existing_appt = existing_appt_res.mappings().one_or_none()
+                    if existing_appt is None:
+                        raise WaitlistRuleError(
+                            "CONFIRM_ENTRY_NOT_OFFERED",
+                            "The scheduling of this confirmation has been canceled.",
+                        )
+                    return {
+                        "entry": entry,
+                        "appointment": dict(existing_appt),
+                        "already_confirmed": True,
+                    }
+
+                # Check blackouts and active appointments for this slot
+                schedule_cancelled, active_appointments, _ = await _fetch_slot_facts(
+                    conn,
+                    org_id=org_id,
+                    professional_id=professional_id,
+                    start_at=entry["start_at"],
+                    for_update=True,
+                )
+
+                confirm_fields = validate_offer_confirmation(
+                    entry,
+                    schedule_cancelled=schedule_cancelled,
+                    slot_has_active_appointment=len(active_appointments) > 0,
+                    now=current_time,
+                )
+
+                slot_start = entry["start_at"]
+                slot_end = slot_start + timedelta(minutes=duration_minutes)
+
+                # Insert the new SCHEDULED appointment in the same transaction
+                await conn.execute(
+                    text(
+                        """
+                        INSERT INTO appointments (
+                            organization_id, customer_id, professional_id, procedure_id,
+                            start_at, end_at, status, notes
+                        )
+                        VALUES (
+                            :org_id, :customer_id, :professional_id, :procedure_id,
+                            :start_at, :end_at, 'SCHEDULED', :notes
+                        )
+                        """
+                    ),
+                    {
+                        "org_id": org_id,
+                        "customer_id": entry["customer_id"],
+                        "professional_id": professional_id,
+                        "procedure_id": procedure_id,
+                        "start_at": slot_start,
+                        "end_at": slot_end,
+                        "notes": notes,
+                    },
+                )
+
+                created_appt_res = await conn.execute(
                     text(
                         """
                         SELECT * FROM appointments
                         WHERE organization_id = :org_id
-                            AND professional_id = :professional_id
-                            AND customer_id = :customer_id
-                            AND start_at = :start_at
-                            AND status IN ('SCHEDULED', 'COMPLETED')
+                          AND customer_id = :customer_id
+                          AND professional_id = :professional_id
+                          AND procedure_id = :procedure_id
+                          AND start_at = :start_at
+                          AND status = 'SCHEDULED'
                         ORDER BY id DESC LIMIT 1
                         """
                     ),
                     {
                         "org_id": org_id,
-                        "professional_id": professional_id,
                         "customer_id": entry["customer_id"],
-                        "start_at": entry["start_at"],
+                        "professional_id": professional_id,
+                        "procedure_id": procedure_id,
+                        "start_at": slot_start,
                     },
                 )
-                existing_appt = existing_appt_res.mappings().one_or_none()
-                if existing_appt is None:
+                created_appointment = dict(created_appt_res.mappings().one())
+
+                # Mark winning waitlist entry as CONFIRMED
+                win_update_res = await conn.execute(
+                    text(
+                        """
+                        UPDATE waitlist_entries
+                        SET status = :status,
+                            exit_reason = :exit_reason,
+                            expires_at = :expires_at,
+                            next_offer_at = :next_offer_at
+                        WHERE id = :id
+                          AND org_id = :org_id
+                          AND status = 'OFFERED'
+                          AND expires_at > :now
+                        """
+                    ),
+                    {
+                        "id": entry_id,
+                        "org_id": org_id,
+                        "now": current_time,
+                        **confirm_fields,
+                    },
+                )
+                if win_update_res.rowcount == 0:
                     raise WaitlistRuleError(
                         "CONFIRM_ENTRY_NOT_OFFERED",
-                        "The scheduling of this confirmation has been canceled.",
+                        "The offer is no longer active due to a concurrent update.",
                     )
-                return {
-                    "entry": entry,
-                    "appointment": dict(existing_appt),
-                    "already_confirmed": True,
-                }
 
-            # Check blackouts and active appointments for this slot
-            schedule_cancelled, active_appointments, _ = await _fetch_slot_facts(
-                conn,
-                org_id=org_id,
-                professional_id=professional_id,
-                start_at=entry["start_at"],
-                for_update=True,
-            )
-
-            confirm_fields = validate_offer_confirmation(
-                entry,
-                schedule_cancelled=schedule_cancelled,
-                slot_has_active_appointment=len(active_appointments) > 0,
-                now=current_time,
-            )
-
-            slot_start = entry["start_at"]
-            slot_end = slot_start + timedelta(minutes=duration_minutes)
-
-            # Insert the new SCHEDULED appointment in the same transaction
-            await conn.execute(
-                text(
-                    """
-                    INSERT INTO appointments (
-                        organization_id, customer_id, professional_id, procedure_id,
-                        start_at, end_at, status, notes
-                    )
-                    VALUES (
-                        :org_id, :customer_id, :professional_id, :procedure_id,
-                        :start_at, :end_at, 'SCHEDULED', :notes
-                    )
-                    """
-                ),
-                {
-                    "org_id": org_id,
-                    "customer_id": entry["customer_id"],
-                    "professional_id": professional_id,
-                    "procedure_id": procedure_id,
-                    "start_at": slot_start,
-                    "end_at": slot_end,
-                    "notes": notes,
-                },
-            )
-
-            created_appt_res = await conn.execute(
-                text(
-                    """
-                    SELECT * FROM appointments
-                    WHERE organization_id = :org_id
-                    AND customer_id = :customer_id
-                    AND professional_id = :professional_id
-                    AND procedure_id = :procedure_id
-                    AND start_at = :start_at
-                    AND status = 'SCHEDULED'
-                    ORDER BY id DESC LIMIT 1
-                    """
-                ),
-                {
-                    "org_id": org_id,
-                    "customer_id": entry["customer_id"],
-                    "professional_id": professional_id,
-                    "procedure_id": procedure_id,
-                    "start_at": slot_start,
-                },
-            )
-            created_appointment = dict(created_appt_res.mappings().one())
-
-            # Mark winning waitlist entry as CONFIRMED
-            win_update_res = await conn.execute(
-                text(
-                    """
-                    UPDATE waitlist_entries
-                    SET status = :status,
-                        exit_reason = :exit_reason,
-                        expires_at = :expires_at,
-                        next_offer_at = :next_offer_at
-                    WHERE id = :id
-                    AND org_id = :org_id
-                    AND status = 'OFFERED'
-                    AND expires_at > :now
-                    """
-                ),
-                {
-                    "id": entry_id,
-                    "org_id": org_id,
-                    "now": current_time,
-                    **confirm_fields,
-                },
-            )
-            if win_update_res.rowcount == 0:
-                raise WaitlistRuleError(
-                    "CONFIRM_ENTRY_NOT_OFFERED",
-                    "The offer is no longer active due to a concurrent update.",
+                # Close all other active entries (IN_QUEUE or OFFERED) for the same slot
+                await conn.execute(
+                    text(
+                        """
+                        UPDATE waitlist_entries
+                        SET status = 'CLOSED',
+                            exit_reason = 'SLOT_BOOKED',
+                            expires_at = NULL,
+                            next_offer_at = NULL
+                        WHERE org_id = :org_id
+                          AND professional_id = :professional_id
+                          AND start_at = :start_at
+                          AND id != :id
+                          AND status IN ('IN_QUEUE', 'OFFERED')
+                        """
+                    ),
+                    {
+                        "org_id": org_id,
+                        "professional_id": professional_id,
+                        "start_at": slot_start,
+                        "id": entry_id,
+                    },
                 )
 
-            # Close all other active entries (IN_QUEUE or OFFERED) for the same slot
-            await conn.execute(
-                text(
-                    """
-                    UPDATE waitlist_entries
-                    SET status = 'CLOSED',
-                        exit_reason = 'SLOT_BOOKED',
-                        expires_at = NULL,
-                        next_offer_at = NULL
-                    WHERE org_id = :org_id
-                    AND professional_id = :professional_id
-                    AND start_at = :start_at
-                    AND id != :id
-                    AND status IN ('IN_QUEUE', 'OFFERED')
-                    """
-                ),
-                {
-                    "org_id": org_id,
-                    "professional_id": professional_id,
-                    "start_at": slot_start,
-                    "id": entry_id,
-                },
-            )
+                confirmed_res = await conn.execute(
+                    text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                    {"id": entry_id, "org_id": org_id},
+                )
+                confirmed_entry = dict(confirmed_res.mappings().one())
 
-            confirmed_res = await conn.execute(
-                text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
-                {"id": entry_id, "org_id": org_id},
-            )
-            confirmed_entry = dict(confirmed_res.mappings().one())
+                result_payload = {
+                    "entry": confirmed_entry,
+                    "appointment": created_appointment,
+                    "already_confirmed": False,
+                }
+    finally:
+        release_slot_lock(lock_key, lock_token)
 
-            return {
-                "entry": confirmed_entry,
-                "appointment": created_appointment,
-                "already_confirmed": False,
-            }
+    invalidate_pattern("cache:list_appointments:*")
+    return result_payload
 
 async def get_waitlist_entry_by_id_and_org(
     *,
@@ -851,7 +902,7 @@ async def expire_overdue_offers(
         candidates_res = await conn.execute(
             text(
                 """
-                SELECT id, professional_id FROM waitlist_entries
+                SELECT id, professional_id, start_at FROM waitlist_entries
                 WHERE status = 'OFFERED'
                   AND expires_at <= :now
                 ORDER BY expires_at ASC, id ASC
@@ -868,137 +919,157 @@ async def expire_overdue_offers(
     for candidate in candidates:
         entry_id = int(candidate["id"])
         professional_id = int(candidate["professional_id"])
+        candidate_start_at = candidate["start_at"]
+
+        lock_key = slot_lock_key(professional_id, candidate_start_at)
+        lock_token = acquire_slot_lock(lock_key, ttl=DEFAULT_SLOT_LOCK_TTL)
+        if lock_token is None:
+            # Skip silently when slot is locked by an active API call; next sweep will retry
+            continue
 
         try:
-            async with target_engine.begin() as conn:
-                await lock_professionals(conn, [professional_id])
+            with translate_db_conflict():
+                async with target_engine.begin() as conn:
+                    await lock_professionals(conn, [professional_id])
 
-                entry_res = await conn.execute(
-                    text(
-                        """
-                        SELECT * FROM waitlist_entries
-                        WHERE id = :id
-                        FOR UPDATE
-                        """
-                    ),
-                    {"id": entry_id},
-                )
-                entry_row = entry_res.mappings().one_or_none()
-                if entry_row is None:
-                    continue
+                    entry_res = await conn.execute(
+                        text(
+                            """
+                            SELECT * FROM waitlist_entries
+                            WHERE id = :id
+                            FOR UPDATE
+                            """
+                        ),
+                        {"id": entry_id},
+                    )
+                    entry_row = entry_res.mappings().one_or_none()
+                    if entry_row is None:
+                        continue
 
-                entry = dict(entry_row)
+                    entry = dict(entry_row)
+                    if (
+                        int(entry["professional_id"]) != professional_id
+                        or entry["start_at"] != candidate_start_at
+                    ):
+                        continue
 
-                # Idempotency re-check: skip if already transitioned or not yet expired
-                if (
-                    entry["status"] != "OFFERED"
-                    or entry["expires_at"] is None
-                    or entry["expires_at"] > current_time
-                ):
-                    continue
+                    # Idempotency re-check: skip if already transitioned or not yet expired
+                    if (
+                        entry["status"] != "OFFERED"
+                        or entry["expires_at"] is None
+                        or entry["expires_at"] > current_time
+                    ):
+                        continue
 
-                org_id = int(entry["org_id"])
+                    org_id = int(entry["org_id"])
 
-                settings_res = await conn.execute(
-                    text(
-                        """
-                        SELECT waitlist_max_attempts, waitlist_offer_minutes, waitlist_cooldown_minutes
-                        FROM organization_settings
-                        WHERE organization_id = :org_id
-                        """
-                    ),
-                    {"org_id": org_id},
-                )
-                org_settings = settings_res.mappings().one()
+                    settings_res = await conn.execute(
+                        text(
+                            """
+                            SELECT waitlist_max_attempts, waitlist_offer_minutes, waitlist_cooldown_minutes
+                            FROM organization_settings
+                            WHERE organization_id = :org_id
+                            """
+                        ),
+                        {"org_id": org_id},
+                    )
+                    org_settings = settings_res.mappings().one()
 
-                was_viewed = entry["viewed_at"] is not None
-                resolution = resolve_offer_expiration(
-                    entry,
-                    was_viewed=was_viewed,
-                    max_attempts=int(org_settings["waitlist_max_attempts"]),
-                    cooldown_minutes=int(org_settings["waitlist_cooldown_minutes"]),
-                    now=current_time,
-                )
+                    was_viewed = entry["viewed_at"] is not None
+                    resolution = resolve_offer_expiration(
+                        entry,
+                        was_viewed=was_viewed,
+                        max_attempts=int(org_settings["waitlist_max_attempts"]),
+                        cooldown_minutes=int(org_settings["waitlist_cooldown_minutes"]),
+                        now=current_time,
+                    )
 
-                update_res = await conn.execute(
-                    text(
-                        """
-                        UPDATE waitlist_entries
-                        SET status = :status,
-                            attempts = :attempts,
-                            unseen_expirations = :unseen_expirations,
-                            exit_reason = :exit_reason,
-                            joined_at = :joined_at,
-                            expires_at = :expires_at,
-                            next_offer_at = :next_offer_at,
-                            viewed_at = :viewed_at
-                        WHERE id = :id
-                          AND status = 'OFFERED'
-                          AND expires_at <= :now
-                        """
-                    ),
-                    {
-                        "id": entry_id,
-                        "now": current_time,
-                        **resolution,
-                    },
-                )
-                if update_res.rowcount == 0:
-                    continue
+                    update_res = await conn.execute(
+                        text(
+                            """
+                            UPDATE waitlist_entries
+                            SET status = :status,
+                                attempts = :attempts,
+                                unseen_expirations = :unseen_expirations,
+                                exit_reason = :exit_reason,
+                                joined_at = :joined_at,
+                                expires_at = :expires_at,
+                                next_offer_at = :next_offer_at,
+                                viewed_at = :viewed_at
+                            WHERE id = :id
+                              AND status = 'OFFERED'
+                              AND expires_at <= :now
+                            """
+                        ),
+                        {
+                            "id": entry_id,
+                            "now": current_time,
+                            **resolution,
+                        },
+                    )
+                    if update_res.rowcount == 0:
+                        continue
 
-                await log_action_with_conn(
-                    conn,
-                    organization_id=org_id,
-                    actor_user_id=None,
-                    action="EXPIRE",
-                    entity_type="WAITLIST_ENTRY",
-                    entity_id=entry_id,
-                    old_values={"status": "OFFERED", "viewed_at": entry["viewed_at"]},
-                    new_values={
-                        "status": resolution["status"],
-                        "attempts": resolution["attempts"],
-                        "unseen_expirations": resolution["unseen_expirations"],
-                        "exit_reason": resolution["exit_reason"],
-                    },
-                    metadata={"source": "system", "task": "expire_overdue_offers"},
-                    ip_address=None,
-                )
-
-                processed_count += 1
-
-                # Chain offer to the next eligible customer in the same transaction (Item 7.2)
-                next_offered = await offer_next_eligible_for_slot(
-                    org_id=org_id,
-                    professional_id=professional_id,
-                    start_at=entry["start_at"],
-                    offer_minutes=int(org_settings["waitlist_offer_minutes"]),
-                    now=current_time,
-                    conn=conn,
-                )
-
-                if next_offered is not None:
-                    offers_sent_count += 1
                     await log_action_with_conn(
                         conn,
                         organization_id=org_id,
                         actor_user_id=None,
-                        action="OFFER",
+                        action="EXPIRE",
                         entity_type="WAITLIST_ENTRY",
-                        entity_id=next_offered["id"],
-                        old_values={"status": "IN_QUEUE"},
+                        entity_id=entry_id,
+                        old_values={"status": "OFFERED", "viewed_at": entry["viewed_at"]},
                         new_values={
-                            "status": next_offered["status"],
-                            "expires_at": next_offered["expires_at"].isoformat(),
+                            "status": resolution["status"],
+                            "attempts": resolution["attempts"],
+                            "unseen_expirations": resolution["unseen_expirations"],
+                            "exit_reason": resolution["exit_reason"],
                         },
-                        metadata={
-                            "source": "system",
-                            "task": "expire_overdue_offers",
-                            "trigger": "offer_expired",
-                            "expired_entry_id": entry_id,
-                        },
+                        metadata={"source": "system", "task": "expire_overdue_offers"},
                         ip_address=None,
                     )
 
+                    processed_count += 1
+
+                    # Chain offer to the next eligible customer in the same transaction (Item 7.2)
+                    next_offered = await offer_next_eligible_for_slot(
+                        org_id=org_id,
+                        professional_id=professional_id,
+                        start_at=entry["start_at"],
+                        offer_minutes=int(org_settings["waitlist_offer_minutes"]),
+                        now=current_time,
+                        conn=conn,
+                    )
+
+                    if next_offered is not None:
+                        offers_sent_count += 1
+                        await log_action_with_conn(
+                            conn,
+                            organization_id=org_id,
+                            actor_user_id=None,
+                            action="OFFER",
+                            entity_type="WAITLIST_ENTRY",
+                            entity_id=next_offered["id"],
+                            old_values={"status": "IN_QUEUE"},
+                            new_values={
+                                "status": next_offered["status"],
+                                "expires_at": next_offered["expires_at"].isoformat(),
+                            },
+                            metadata={
+                                "source": "system",
+                                "task": "expire_overdue_offers",
+                                "trigger": "offer_expired",
+                                "expired_entry_id": entry_id,
+                            },
+                            ip_address=None,
+                        )
+        except SlotConflictError as exc:
+            logger.info(
+                "Skipped overdue waitlist offer due to transient lock contention: entry_id=%s, professional_id=%s, reason=%s",
+                entry_id,
+                professional_id,
+                exc,
+            )
+            continue
         except Exception:
             errors_count += 1
             logger.exception(
@@ -1006,6 +1077,11 @@ async def expire_overdue_offers(
                 entry_id,
                 professional_id,
             )
+        finally:
+            release_slot_lock(lock_key, lock_token)
+
+    if processed_count > 0:
+        invalidate_pattern("cache:list_appointments:*")
 
     return {
         "processed": processed_count,

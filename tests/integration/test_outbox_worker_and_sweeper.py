@@ -285,6 +285,9 @@ async def test_sweeper_recovers_crashed_processing_and_lost_pending_events(clien
     """
     async with db_module.engine.begin() as conn:
         await conn.execute(
+            text("DELETE FROM outbox_events WHERE aggregate_id IN (70001, 70002, 70003)")
+        )
+        await conn.execute(
             text(
                 """
                 INSERT INTO outbox_events (
