@@ -24,6 +24,7 @@ from app.api.v1.services.auth_service import (
     verify_user_token,
 )
 from app.api.v1.services.cache_service import cached
+from app.api.v1.services.concurrency_errors import SlotConflictError
 from app.api.v1.services.organization_service import search_organization_by_id
 from app.api.v1.services.organization_settings_service import get_organization_settings
 from app.api.v1.services.permission_service import is_root
@@ -820,6 +821,8 @@ async def approve_blackout_route(request: Request, id: int, user_id: int = Depen
             actor_user_id=user_id,
             ip_address=ip_address,
         )
+    except SlotConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

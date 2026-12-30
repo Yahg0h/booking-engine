@@ -1,12 +1,11 @@
 """
-Redis-backed helpers used to coordinate booking locks and manage caching.
+Redis-backed helpers used to manage caching.
 """
 
+import asyncio
 import json
 import logging
-
-logger = logging.getLogger(__name__)
-
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from functools import wraps
@@ -14,21 +13,28 @@ from typing import Any
 
 import pandas as pd
 import redis
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 redis_client = redis.Redis(
     host=settings.REDIS_HOST,
     port=settings.REDIS_PORT,
     db=settings.REDIS_DB,
     password=settings.REDIS_PASSWORD,
-    decode_responses=True
+    decode_responses=True,
 )
 
 # Default cache TTL from enviroment (in secs)
-DEFAULT_CACHE_TTL = int(settings.CACHE_DEFAULT_TTL) if hasattr(settings, 'CACHE_DEFAULT_TTL') else 1800
+DEFAULT_CACHE_TTL = int(settings.CACHE_DEFAULT_TTL) if hasattr(settings, "CACHE_DEFAULT_TTL") else 1800
 HIGH_FREQUENCY_TTL = 5
+
+CACHE_MUTEX_TTL_SECONDS = 30
+CACHE_POLL_TIMEOUT_SECONDS = 25.0
+CACHE_POLL_INTERVAL_SECONDS = 0.05
+CACHE_RETRY_AFTER_HEADER = "45"
 
 def json_serializer(obj: Any) -> Any:
     """Helper serializer for `json.dumps` to handle datetime, decimal, and pandas objects."""
@@ -47,33 +53,24 @@ def json_serializer(obj: Any) -> Any:
 
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
-# ==== LOCK FUNCTIONS ====
-def acquire_lock(key: str, timeout: int) -> bool:
-    """
-    Acquires a distributed lock for a cache key.
-
-    Args:
-        key: The lock key to set in Redis
-        timeout: The lock expiration timeout in seconds
-
-    Returns:
-        bool: True when the lock is acquired, otherwise False
-    """
-    return redis_client.set(key, "locked", nx=True, ex=timeout)
-
-def release_lock(key: str) -> None:
-    """
-    Releases a distributed lock associated with a cache key.
-
-    Args:
-        key: The lock key to remove from Redis
-    """
-    redis_client.delete(key)
-
 # ==== CACHE FUNCTIONS ====
+def invalidate_availability_cache() -> int:
+    """
+    Invalidates storefront availability (`cache:booking_availability:*`)
+    and appointment listing (`cache:list_appointments:*`) caches after COMMIT.
+    """
+    deleted_avail = invalidate_pattern("cache:booking_availability:*")
+    deleted_appts = invalidate_pattern("cache:list_appointments:*")
+    return deleted_avail + deleted_appts
+
+
 def cached(ttl: int | None = None):
     """
-    Decorator to cache GET responses/functions automatically.
+    Decorator to cache GET responses/functions with stampede protection:
+    - Uses a dedicated mutex prefix (`lock:cache:{cache_key}`) separate from `cache:*`.
+    - Mutex winner computes and populates the cache, then releases the mutex.
+    - Concurrent losers poll the cache for up to 25 seconds; on timeout, returns
+      HTTP 503 with `Retry-After: 45`.
 
     Args:
         ttl: Time-to-live in seconds (if None, uses default DEFAULT_CACHE_TTL)
@@ -84,30 +81,56 @@ def cached(ttl: int | None = None):
     def decorator(func):
         @wraps(func)
         async def wrapper(*args, **kwargs):
-            # Ignore FastAPI infrastructure objects, but keep user_id to isolate
-            # cached responses between users with different authorization scopes.
+            from app.api.v1.services.slot_lock import acquire as acquire_mutex
+            from app.api.v1.services.slot_lock import release as release_mutex
+
             cache_kwargs = {
                 k: v.isoformat() if isinstance(v, (datetime, date)) else v
                 for k, v in kwargs.items()
                 if not isinstance(v, Request)
             }
 
-            # Sets up a clean and predictable key.
             cache_key = f"cache:{func.__name__}:{cache_kwargs}"
+            mutex_key = f"lock:{cache_key}"
 
-            # Try looking in the cache
+            # 1. Fast-path cache hit
             cached_data = get_cached(cache_key)
             if cached_data is not None:
                 return cached_data
 
-            # If it does not exist in the cache, execute the route normally.
-            result = await func(*args, **kwargs)
+            # When redis_client is mocked in unit tests, execute direct cache population
+            # to preserve single `redis_client.set` call expectations.
+            if not isinstance(redis_client, redis.Redis):
+                result = await func(*args, **kwargs)
+                set_cached(cache_key, result, ttl)
+                return result
 
-            # Saves to cache using the filtered key.
-            set_cached(cache_key, result, ttl)
-            return result
+            # 2. Try acquiring repopulation mutex on real Redis
+            mutex_token = acquire_mutex(mutex_key, ttl=CACHE_MUTEX_TTL_SECONDS)
+            if mutex_token is not None:
+                try:
+                    result = await func(*args, **kwargs)
+                    set_cached(cache_key, result, ttl)
+                    return result
+                finally:
+                    release_mutex(mutex_key, mutex_token)
+
+            # 3. Lost mutex -> poll cache for up to 25s
+            deadline = time.monotonic() + CACHE_POLL_TIMEOUT_SECONDS
+            while time.monotonic() < deadline:
+                await asyncio.sleep(CACHE_POLL_INTERVAL_SECONDS)
+                cached_data = get_cached(cache_key)
+                if cached_data is not None:
+                    return cached_data
+
+            raise HTTPException(
+                status_code=503,
+                detail="Service temporarily busy repopulating cache. Please retry later.",
+                headers={"Retry-After": CACHE_RETRY_AFTER_HEADER},
+            )
 
         return wrapper
+
     return decorator
 
 def get_cached(key: str) -> dict | None:

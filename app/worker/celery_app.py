@@ -1,3 +1,7 @@
+"""
+Celery application and beat schedule configuration for Booking Engine.
+"""
+
 import os
 from urllib.parse import quote_plus
 
@@ -25,7 +29,10 @@ celery_app = Celery(
     "booking_engine",
     broker=REDIS_CELERY_URL,
     backend=REDIS_CELERY_URL,
-    include=["app.worker.tasks.waitlist_tasks"],
+    include=[
+        "app.worker.tasks.waitlist_tasks",
+        "app.worker.tasks.outbox_tasks",
+    ],
 )
 
 celery_app.conf.update(
@@ -36,10 +43,17 @@ celery_app.conf.update(
     accept_content=["json"],
     task_default_queue="waitlist",
     task_ignore_result=True,
+    task_routes={
+        "app.worker.tasks.outbox_tasks.*": {"queue": "outbox"},
+    },
     beat_schedule={
         "expire-overdue-waitlist-offers-every-minute": {
             "task": "app.worker.tasks.waitlist_tasks.expire_overdue_offers_task",
             "schedule": 60.0,
+        },
+        "sweep-outbox-events-every-30s": {
+            "task": "app.worker.tasks.outbox_tasks.sweep_outbox_events_task",
+            "schedule": 30.0,
         },
     },
 )

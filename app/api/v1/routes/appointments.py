@@ -23,7 +23,12 @@ from app.api.v1.services.appointment_service import (
 from app.api.v1.services.audit_service import get_ip_from_request, log_action
 from app.api.v1.services.auth_service import verify_user_token
 from app.api.v1.services.cache_service import cached
+from app.api.v1.services.concurrency_errors import (
+    InvalidAppointmentTransitionError,
+    SlotConflictError,
+)
 from app.api.v1.services.customer_service import update_customer_last_appointment
+from app.api.v1.services.datetime_utils import normalize_start_at
 from app.api.v1.services.organization_service import search_organization_by_id
 from app.api.v1.services.organization_settings_service import get_organization_settings
 from app.api.v1.services.procedure_service import search_procedure_by_id
@@ -61,37 +66,43 @@ async def create_appointment_route(request: Request, appointment: AppointmentCre
     if not organization or not procedure or not professional:
         raise HTTPException(status_code=404, detail="Organization, procedure or professional not found. Please retry.")
 
-    # Verify if the date input is lesser than today
-    now = datetime.now(timezone.utc)
-    appointment_start = appointment.start_at
-    if appointment_start.tzinfo is None:
-        appointment_start = appointment_start.replace(tzinfo=timezone.utc)
-    else:
-        appointment_start = appointment_start.astimezone(timezone.utc)
+    if (
+        int(professional["organization_id"]) != int(appointment.organization_id)
+        or int(procedure["organization_id"]) != int(appointment.organization_id)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Professional or procedure does not belong to the specified organization.",
+        )
 
-    # If it is, raise 422
-    if appointment_start < now:
+    # Normalize start_at once at the API boundary (naive UTC, microseconds truncated)
+    normalized_start_at = normalize_start_at(appointment.start_at)
+    now = normalize_start_at(datetime.now(timezone.utc))
+
+    # If the date is in the past, raise 422
+    if normalized_start_at < now:
         raise HTTPException(status_code=422, detail="The appointment date must be from today onwards.")
-
-    # Availability slots and MySQL DATETIME values are represented as UTC-naive.
-    appointment_start = appointment_start.replace(tzinfo=None)
 
     # Check access
     if not await check_appointment_access(user_id, appointment.organization_id):
         raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
 
-    # Else, create a appointment
+    # Create appointment using the single normalized start_at value
     try:
-        created_appointment_id = await create_appointment(appointment.organization_id,
-                                                          appointment.customer_id,
-                                                          appointment.professional_id,
-                                                          appointment.procedure_id,
-                                                          appointment_start,
-                                                          appointment.status,
-                                                          appointment.end_at,
-                                                          appointment.notes)
-    except ValueError as e:
+        created_appointment_id = await create_appointment(
+            appointment.organization_id,
+            appointment.customer_id,
+            appointment.professional_id,
+            appointment.procedure_id,
+            normalized_start_at,
+            appointment.status,
+            appointment.end_at,
+            appointment.notes,
+        )
+    except SlotConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
     if created_appointment_id:
         # ==== STRUCTURED LOGGING ====
@@ -100,7 +111,7 @@ async def create_appointment_route(request: Request, appointment: AppointmentCre
             f"professional_id={appointment.professional_id}, "
             f"customer_id={appointment.customer_id}, "
             f"organization_id={appointment.organization_id}, "
-            f"start_at={appointment.start_at.isoformat()}"
+            f"start_at={normalized_start_at}"
         )
 
         # ==== AUDIT LOGS ENTRY ====
@@ -110,7 +121,7 @@ async def create_appointment_route(request: Request, appointment: AppointmentCre
             "customer_id": appointment.customer_id,
             "professional_id": appointment.professional_id,
             "procedure_id": appointment.procedure_id,
-            "start_at": appointment.start_at,
+            "start_at": normalized_start_at,
             "status": appointment.status,
             "end_at": appointment.end_at,
             "notes": appointment.notes
@@ -245,41 +256,74 @@ async def update_appointment(request: Request, id: int, appointment: Appointment
     if not organization or not procedure or not professional:
         raise HTTPException(status_code=404, detail="Organization, procedure or professional not found. Please retry.")
 
-    # Verify if the date input is lesser than today
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    # Normalize start_at once at the API boundary when provided
+    normalized_start_at = (
+        normalize_start_at(appointment.start_at)
+        if appointment.start_at is not None
+        else None
+    )
+    now = normalize_start_at(datetime.now(timezone.utc))
 
-    # If it is, raise 422
-    if appointment.start_at and appointment.start_at < now:
+    # Reject end_at without start_at
+    if appointment.end_at is not None and normalized_start_at is None:
+        raise HTTPException(
+            status_code=422,
+            detail="end_at cannot be provided without start_at.",
+        )
+
+    # If the date is in the past, raise 422
+    if normalized_start_at is not None and normalized_start_at < now:
         raise HTTPException(status_code=422, detail="The appointment date must be from today onwards.")
 
-    # Check access
-    if not await check_appointment_access(user_id, organization["id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
-
-    # Else, update the appointment
+    # Call service ignoring client-provided end_at (service derives it from procedure)
     try:
-        updated_appointment = await update_appointments(id, organization["id"], appointment.customer_id,
-                                                        appointment.professional_id, appointment.procedure_id,
-                                                        appointment.start_at, appointment.end_at,
-                                                        appointment.status, appointment.notes
-                                                        )
-    except ValueError as e:
+        updated_appointment = await update_appointments(
+            id,
+            organization["id"],
+            appointment.customer_id,
+            appointment.professional_id,
+            appointment.procedure_id,
+            normalized_start_at,
+            None,
+            appointment.status,
+            appointment.notes,
+        )
+    except SlotConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
+    except InvalidAppointmentTransitionError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
-    # ==== AUDIT LOGS ENTRY ====
-    # Get organization id
+    # Return 422 when no fields were changed
+    if updated_appointment is None:
+        raise HTTPException(
+            status_code=422,
+            detail="No fields to update.",
+        )
+
+    # Audit log preserving the reschedule chain (old id -> new id)
     appointment_organization_id = int(is_exist["organization_id"]) if is_exist["organization_id"] else None
+    new_entity_id = int(updated_appointment["id"])
 
     # Add new values to a dict and log action
     old_values = is_exist
     new_values = {"organization_id": appointment_organization_id}
-    if appointment.customer_id is not None: new_values["customer_id"] = appointment.customer_id
-    if appointment.professional_id is not None: new_values["professional_id"] = appointment.professional_id
-    if appointment.procedure_id is not None: new_values["procedure_id"] = appointment.procedure_id
-    if appointment.start_at is not None: new_values["start_at"] = appointment.start_at
-    if appointment.end_at is not None: new_values["end_at"] = appointment.end_at
-    if appointment.status is not None: new_values["status"] = appointment.status
-    if appointment.notes is not None: new_values["notes"] = appointment.notes
+    if appointment.customer_id is not None:
+        new_values["customer_id"] = appointment.customer_id
+    if appointment.professional_id is not None:
+        new_values["professional_id"] = appointment.professional_id
+    if appointment.procedure_id is not None:
+        new_values["procedure_id"] = appointment.procedure_id
+    if normalized_start_at is not None:
+        new_values["start_at"] = normalized_start_at
+        new_values["end_at"] = updated_appointment["end_at"]
+    if updated_appointment.get("rescheduled_from_id") is not None:
+        new_values["rescheduled_from_id"] = int(updated_appointment["rescheduled_from_id"])
+    if appointment.status is not None:
+        new_values["status"] = appointment.status
+    if appointment.notes is not None:
+        new_values["notes"] = appointment.notes
 
     # Get IP Address
     ip_address = get_ip_from_request(request)
@@ -288,13 +332,17 @@ async def update_appointment(request: Request, id: int, appointment: Appointment
     await log_action(
         organization_id=appointment_organization_id,
         actor_user_id=user_id,
-        action='UPDATE',
-        entity_type='APPOINTMENT',
-        entity_id=id,
+        action="UPDATE",
+        entity_type="APPOINTMENT",
+        entity_id=new_entity_id,
         old_values=old_values,
         new_values=new_values,
-        metadata={"source": "api", "version": API_VERSION},
-        ip_address=ip_address
+        metadata={
+            "source": "api",
+            "version": API_VERSION,
+            **({"previous_appointment_id": id} if new_entity_id != id else {}),
+        },
+        ip_address=ip_address,
     )
     # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -368,11 +416,14 @@ async def cancel_appointment(request: Request, id: int, user_id: int = Depends(v
 
     # Cancel the appointment and trigger waitlist offer in the same transaction
     now_naive = now.replace(tzinfo=None)
-    is_canceled, offered_entry = await cancel_appointment_with_waitlist(
-        appointment=dict(appointment),
-        offer_minutes=int(settings["waitlist_offer_minutes"]),
-        now=now_naive,
-    )
+    try:
+        is_canceled, offered_entry = await cancel_appointment_with_waitlist(
+            appointment=dict(appointment),
+            offer_minutes=int(settings["waitlist_offer_minutes"]),
+            now=now_naive,
+        )
+    except SlotConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
     if is_canceled:
         # ==== AUDIT LOGS ENTRY (APPOINTMENT) ====
