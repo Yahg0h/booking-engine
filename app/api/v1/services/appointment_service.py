@@ -66,27 +66,24 @@ async def _lock_and_reload_appointment(
     return current
 
 
-# DATABASE OPERATIONS
-async def create_appointment(organization_id: int, customer_id: int, professional_id: int, procedure_id: int,
-                             start_at: datetime, status: str, end_at: datetime | None = None, notes: str | None = None) -> int | None:
+async def create_slot_atomically(
+    *,
+    organization_id: int,
+    customer_id: int,
+    professional_id: int,
+    procedure_id: int,
+    start_at: datetime,
+    status: str = "SCHEDULED",
+    notes: str | None = None,
+) -> int | None:
     """
-    Creates a new appointment after validating scheduling availability.
-
-    Args:
-        organization_id: The organization that owns the appointment
-        customer_id: The ID of the customer booking the appointment
-        professional_id: The ID of the professional providing the service
-        procedure_id: The ID of the selected procedure
-        start_at: The appointment start date and time
-        status: The appointment status value to persist
-        end_at: The optional appointment end date and time
-        notes: Additional notes for the appointment
-
-    Returns:
-        int | None: The newly created appointment ID, or None if no appointment was created
-
-    Raises:
-        ValueError: If the requested time slot is no longer available
+    Reusable single-slot atomic creation primitive (Phase 14.1):
+    - Independent of FastAPI Request, HTTP responses, or audit logging.
+    - Acquires token-owned Redis lock -> opens transaction -> locks professional ->
+      guards waitlist -> checks uncached availability -> inserts SCHEDULED row ->
+      commits -> releases lock -> invalidates availability cache per committed item.
+    - Raises `SlotConflictError` (409) on concurrency/occupied slot, or `ValueError` (422)
+      on domain rules (non-operating day, inactive/unlinked procedure, etc.).
     """
     from app.api.v1.services.availability_service import availability_service
 
@@ -179,15 +176,38 @@ async def create_appointment(organization_id: int, customer_id: int, professiona
                     },
                 )
                 appointment_id = query.scalar()
-
     finally:
         # Release Redis lock after COMMIT or ROLLBACK
         release_slot_lock(lock_key, lock_token)
 
-    # Invalidate cached appointment listings post-COMMIT
+    # Invalidate availability & listing caches per committed slot
     invalidate_availability_cache()
 
     return appointment_id
+
+# DATABASE OPERATIONS
+async def create_appointment(
+    organization_id: int,
+    customer_id: int,
+    professional_id: int,
+    procedure_id: int,
+    start_at: datetime,
+    status: str,
+    end_at: datetime | None = None,
+    notes: str | None = None,
+) -> int | None:
+    """
+    Creates a single appointment by delegating to `create_slot_atomically`.
+    """
+    return await create_slot_atomically(
+        organization_id=organization_id,
+        customer_id=customer_id,
+        professional_id=professional_id,
+        procedure_id=procedure_id,
+        start_at=start_at,
+        status=status,
+        notes=notes,
+    )
 
 async def search_appointment_by_id(appointment_id: int) -> dict | None:
     """
