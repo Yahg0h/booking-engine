@@ -7,7 +7,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.api.v1.services.cache_service import invalidate_pattern
+from app.api.v1.services.cache_service import (
+    invalidate_availability_cache,
+)
 from app.api.v1.services.concurrency_errors import (
     InvalidAppointmentTransitionError,
     SlotConflictError,
@@ -128,7 +130,7 @@ async def create_appointment(organization_id: int, customer_id: int, professiona
                     organization_id, professional_id, procedure_id, start_at.date()
                 )
                 if start_at not in available_slots:
-                    raise ValueError("Selected time is not available.")
+                    raise SlotConflictError("Selected time is not available.")
 
                 procedure = await search_procedure_by_id(procedure_id)
                 end_at = start_at + timedelta(minutes=procedure["duration_minutes"])
@@ -183,7 +185,7 @@ async def create_appointment(organization_id: int, customer_id: int, professiona
         release_slot_lock(lock_key, lock_token)
 
     # Invalidate cached appointment listings post-COMMIT
-    invalidate_pattern("cache:list_appointments:*")
+    invalidate_availability_cache()
 
     return appointment_id
 
@@ -603,7 +605,7 @@ async def update_appointments(
         for key, token in reversed(acquired_locks):
             release_slot_lock(key, token)
 
-    invalidate_pattern("cache:list_appointments:*")
+    invalidate_availability_cache()
 
     # Dispatch outbox task after COMMIT
     if outbox_event_id is not None:
@@ -647,7 +649,7 @@ async def appointment_completed(appointment_id: int) -> bool:
     finally:
         release_slot_lock(lock_key, lock_token)
 
-    invalidate_pattern("cache:list_appointments:*")
+    invalidate_availability_cache()
     return True
 
 async def appointment_canceled(
@@ -780,7 +782,7 @@ async def cancel_appointment_with_waitlist(
     finally:
         release_slot_lock(lock_key, lock_token)
 
-    invalidate_pattern("cache:list_appointments:*")
+    invalidate_availability_cache()
 
     # Dispatch outbox task after COMMIT
     if outbox_event_id is not None:

@@ -165,7 +165,7 @@ async def test_create_appointment_execution_order():
         events.append("4b_check_availability")
         return [target_start]
 
-    def fake_invalidate(pattern):
+    def fake_invalidate():
         events.append("8_invalidate_cache")
         return 1
 
@@ -201,7 +201,7 @@ async def test_create_appointment_execution_order():
         patch("app.api.v1.services.appointment_service.lock_professionals", side_effect=fake_lock_profs),
         patch("app.api.v1.services.availability_service.availability_service", side_effect=fake_availability),
         patch("app.api.v1.services.appointment_service.search_procedure_by_id", new=AsyncMock(return_value=fake_procedure)),
-        patch("app.api.v1.services.appointment_service.invalidate_pattern", side_effect=fake_invalidate),
+        patch("app.api.v1.services.appointment_service.invalidate_availability_cache", side_effect=fake_invalidate),
         patch("app.api.v1.services.appointment_service.engine") as mock_engine,
     ):
         mock_engine.begin.return_value = FakeBeginCtx()
@@ -357,7 +357,7 @@ async def test_update_appointments_status_only_success():
         patch("app.api.v1.services.appointment_service.search_appointment_by_id", new=AsyncMock(return_value=initial_app)),
         patch("app.api.v1.services.appointment_service.acquire_slot_lock", return_value="fake-token"),
         patch("app.api.v1.services.appointment_service.release_slot_lock"),
-        patch("app.api.v1.services.appointment_service.invalidate_pattern"),
+        patch("app.api.v1.services.appointment_service.invalidate_availability_cache"),
         patch("app.api.v1.services.appointment_service.engine") as mock_engine,
     ):
         mock_engine.begin.return_value = mock_conn
@@ -390,7 +390,7 @@ async def test_appointment_completed_returns_true():
         patch("app.api.v1.services.appointment_service.search_appointment_by_id", new=AsyncMock(return_value=fake_app)),
         patch("app.api.v1.services.appointment_service.acquire_slot_lock", return_value="fake-token"),
         patch("app.api.v1.services.appointment_service.release_slot_lock"),
-        patch("app.api.v1.services.appointment_service.invalidate_pattern"),
+        patch("app.api.v1.services.appointment_service.invalidate_availability_cache"),
         patch("app.api.v1.services.appointment_service.engine") as mock_engine,
     ):
         mock_engine.begin.return_value = mock_conn
@@ -409,7 +409,7 @@ async def test_appointment_canceled_returns_true():
         patch("app.api.v1.services.appointment_service.search_appointment_by_id", new=AsyncMock(return_value=fake_app)),
         patch("app.api.v1.services.appointment_service.acquire_slot_lock", return_value="fake-token"),
         patch("app.api.v1.services.appointment_service.release_slot_lock"),
-        patch("app.api.v1.services.appointment_service.invalidate_pattern"),
+        patch("app.api.v1.services.appointment_service.invalidate_availability_cache"),
         patch("app.api.v1.services.appointment_service.dispatch_outbox_event"),
         patch("app.api.v1.services.appointment_service.engine") as mock_engine,
     ):

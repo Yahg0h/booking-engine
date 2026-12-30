@@ -2245,10 +2245,6 @@ async def test_expire_overdue_offers_handles_viewed_unviewed_active_and_idempote
     # 3) Still active (expires_at > now) -> untouched (remains OFFERED)
     async with db_module.engine.begin() as conn:
         await conn.execute(
-            text("DELETE FROM waitlist_entries WHERE status = 'OFFERED' AND expires_at <= :now"),
-            {"now": now},
-        )
-        await conn.execute(
             text(
                 """
                 INSERT INTO waitlist_entries (
@@ -3597,6 +3593,32 @@ async def test_second_active_appointment_on_same_slot_returns_409(client):
         + timedelta(days=22)
     )
     slot_naive = slot_utc.replace(tzinfo=None)
+    weekday_num = slot_utc.weekday() + 1
+
+    # Ensure professional has working hours and procedure link so domain validation passes (422 guard)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO working_hours (professional_id, weekday, start_time, end_time, is_active)
+                VALUES (:prof_id, :weekday, '08:00:00', '18:00:00', TRUE)
+                """
+            ),
+            {"prof_id": seeded_1["professional_id"], "weekday": weekday_num},
+        )
+        await conn.execute(
+            text(
+                """
+                INSERT INTO professional_procedures (organization_id, professional_id, procedure_id, is_active)
+                VALUES (:org_id, :prof_id, :proc_id, TRUE)
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": seeded_1["professional_id"],
+                "proc_id": seeded_1["procedure_id"],
+            },
+        )
 
     # First active appointment occupies the slot
     first_appt_id = await _occupy_slot_with_other_customer(

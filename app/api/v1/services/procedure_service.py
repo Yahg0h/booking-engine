@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from sqlalchemy import text
 
+from app.api.v1.services.cache_service import invalidate_availability_cache
 from app.api.v1.services.permission_service import is_owner, is_root
 from app.database import engine
 
@@ -43,6 +44,9 @@ async def create_procedure(organization_id: int, name: str, description: str | N
         """
         query = await conn.execute(text(select_query), {"organization_id": organization_id, "name": name})
         recent_procedure = query.scalar()
+
+    if recent_procedure is not None:
+        invalidate_availability_cache()
 
     return recent_procedure
 
@@ -132,6 +136,9 @@ async def update_procedure(id: int, name: str | None, description: str | None, d
         retrieve_query = await conn.execute(text("SELECT * FROM procedures WHERE id = :id"), {"id": id})
         updated_proc = retrieve_query.mappings().one_or_none()
 
+    if updated_proc is not None:
+        invalidate_availability_cache()
+
     return updated_proc
 
 async def change_procedure_is_active(id: int, is_active: bool) -> bool:
@@ -147,6 +154,8 @@ async def change_procedure_is_active(id: int, is_active: bool) -> bool:
     """
     async with engine.begin() as conn:
         await conn.execute(text("UPDATE procedures SET is_active = :is_active WHERE id = :id"), {"is_active": is_active, "id": id})
+
+    invalidate_availability_cache()
 
     return True
 
@@ -173,6 +182,8 @@ async def create_professional_procedure(organization_id: int, professional_id: i
                                                 "professional_id": professional_id,
                                                 "procedure_id": procedure_id,
                                                 "is_active": is_active})
+
+    invalidate_availability_cache()
 
     return True
 
@@ -251,6 +262,8 @@ async def change_pp_is_active(organization_id: int, professional_id: int, proced
         WHERE organization_id = :organization_id AND professional_id = :professional_id AND procedure_id = :procedure_id
         """
         await conn.execute(text(update_query), {"is_active": is_active, "organization_id": organization_id, "professional_id": professional_id, "procedure_id": procedure_id})
+
+    invalidate_availability_cache()
 
     return True
 

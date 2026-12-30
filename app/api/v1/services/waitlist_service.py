@@ -10,7 +10,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.api.v1.services.audit_service import log_action_with_conn
-from app.api.v1.services.cache_service import invalidate_pattern
+from app.api.v1.services.cache_service import (
+    invalidate_availability_cache,
+)
 from app.api.v1.services.concurrency_errors import (
     SlotConflictError,
     translate_db_conflict,
@@ -605,7 +607,7 @@ async def decline_waitlist_offer(
     finally:
         release_slot_lock(lock_key, lock_token)
 
-    invalidate_pattern("cache:list_appointments:*")
+    invalidate_availability_cache()
     return result_tuple
 
 async def confirm_waitlist_offer(
@@ -854,7 +856,7 @@ async def confirm_waitlist_offer(
     finally:
         release_slot_lock(lock_key, lock_token)
 
-    invalidate_pattern("cache:list_appointments:*")
+    invalidate_availability_cache()
     return result_payload
 
 async def get_waitlist_entry_by_id_and_org(
@@ -1081,7 +1083,7 @@ async def expire_overdue_offers(
             release_slot_lock(lock_key, lock_token)
 
     if processed_count > 0:
-        invalidate_pattern("cache:list_appointments:*")
+        invalidate_availability_cache()
 
     return {
         "processed": processed_count,

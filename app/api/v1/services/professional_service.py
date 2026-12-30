@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 
 from sqlalchemy import text
 
+from app.api.v1.services.cache_service import invalidate_availability_cache
 from app.api.v1.services.concurrency_errors import translate_db_conflict
 from app.api.v1.services.permission_service import is_owner, is_root
 from app.api.v1.services.professional_locks import lock_professionals
@@ -168,6 +169,9 @@ async def update_professional(id: int, organization_id: int | None, name: str | 
         retrieve_query = await conn.execute(text("SELECT * FROM professionals WHERE id = :id"), {"id": id})
         updated_pro = retrieve_query.mappings().one_or_none()
 
+    if updated_pro is not None:
+        invalidate_availability_cache()
+
     return updated_pro
 
 async def change_is_active(id: int, is_active: bool) -> bool:
@@ -183,6 +187,8 @@ async def change_is_active(id: int, is_active: bool) -> bool:
     """
     async with engine.begin() as conn:
         await conn.execute(text("UPDATE professionals SET is_active = :is_active WHERE id = :id"), {"is_active": is_active, "id": id})
+
+    invalidate_availability_cache()
 
     return True
 
@@ -217,6 +223,9 @@ async def create_working_hours(professional_id: int, weekday: int, start_time: t
         """
         query = await conn.execute(text(select_query), {"professional_id": professional_id})
         working_hour_id = query.scalar()
+
+    if working_hour_id is not None:
+        invalidate_availability_cache()
 
     return working_hour_id
 
@@ -329,6 +338,9 @@ async def update_working_hours(id: int, weekday: int | None, start_time: time | 
         retrieve_query = await conn.execute(text("SELECT * FROM working_hours WHERE id = :id"), {"id": id})
         recent_wk = retrieve_query.mappings().one_or_none()
 
+    if recent_wk is not None:
+        invalidate_availability_cache()
+
     return recent_wk
 
 async def check_existing_weekday(weekday: int, professional_id: int) -> bool:
@@ -370,6 +382,9 @@ async def change_buffer_time(id: int, buffer_time_minutes: int) -> dict | None:
 
         query = await conn.execute(text("SELECT * FROM professionals WHERE id = :id"), {"id": id})
         updated_info = query.mappings().one_or_none()
+
+    if updated_info is not None:
+        invalidate_availability_cache()
 
     return updated_info
 
@@ -485,6 +500,9 @@ async def update_blackout(id: int, professional_id: int, start_at: datetime | No
         retrieve_query = await conn.execute(text("SELECT * FROM blackouts WHERE id = :id"), {"id": id})
         recent_blackout = retrieve_query.mappings().one_or_none()
 
+    if recent_blackout is not None:
+        invalidate_availability_cache()
+
     return recent_blackout
 
 async def approve_blackout_with_waitlist(
@@ -555,6 +573,8 @@ async def approve_blackout_with_waitlist(
             )
             updated_blackout = dict(updated_res.mappings().one())
 
+    invalidate_availability_cache()
+
     return updated_blackout, cancelled_entries, True
 
 async def reject_blackout(blackout_id: int) -> dict | None:
@@ -576,6 +596,9 @@ async def reject_blackout(blackout_id: int) -> dict | None:
         retrieve_query = await conn.execute(text("SELECT * FROM blackouts WHERE id = :id"),
                                            {"id": blackout_id})
         updated_blackout = retrieve_query.mappings().one_or_none()
+
+    if updated_blackout is not None:
+        invalidate_availability_cache()
 
     return updated_blackout
 

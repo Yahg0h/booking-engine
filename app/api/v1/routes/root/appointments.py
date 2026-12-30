@@ -62,6 +62,15 @@ async def create_appointment_route(request: Request, appointment: AppointmentCre
     if not organization or not procedure or not professional:
         raise HTTPException(status_code=404, detail="Organization, procedure or professional not found. Please retry.")
 
+    if (
+        int(professional["organization_id"]) != int(appointment.organization_id)
+        or int(procedure["organization_id"]) != int(appointment.organization_id)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Professional or procedure does not belong to the specified organization.",
+        )
+
     # Normalize start_at once at the API boundary (naive UTC, microseconds truncated)
     normalized_start_at = normalize_start_at(appointment.start_at)
     now = normalize_start_at(datetime.now(timezone.utc))
@@ -89,7 +98,7 @@ async def create_appointment_route(request: Request, appointment: AppointmentCre
     except SlotConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=422, detail=str(e))
 
     if created_appointment_id:
         # ==== STRUCTURED LOGGING ====
