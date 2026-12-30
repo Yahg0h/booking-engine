@@ -2234,7 +2234,7 @@ async def test_expire_overdue_offers_handles_viewed_unviewed_active_and_idempote
     seeded_unviewed = await _seed_waitlist_fixtures(data["org"]["id"])
     seeded_active = await _seed_waitlist_fixtures(data["org"]["id"])
 
-    now = datetime(2026, 12, 30, 10, 0, 0)
+    now = datetime(2014, 4, 15, 10, 0, 0)
     slot_1 = datetime(2026, 12, 30, 14, 0, 0)
     slot_2 = datetime(2026, 12, 30, 15, 0, 0)
     slot_3 = datetime(2026, 12, 30, 16, 0, 0)
