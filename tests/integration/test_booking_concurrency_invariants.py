@@ -1,13 +1,13 @@
 """
 Tests for Booking Concurrency, Slot Integrity, and Outbox Guarantees:
-- 15.1: `uq_prof_active_slot` blocks duplicate SCHEDULED or COMPLETED rows (1062),
+- `uq_prof_active_slot` blocks duplicate SCHEDULED or COMPLETED rows (1062),
   allows unlimited CANCELLED and NO_SHOW rows, blocks reopening when occupied (1062),
   and allows reopening CANCELLED -> SCHEDULED when the slot becomes free.
-- 15.2: Row-lock contention on a professional causes POST /v1/appointments to fail
+- Row-lock contention on a professional causes POST /v1/appointments to fail
   with HTTP 409 (`translate_db_conflict` message) in ~2s (`innodb_lock_wait_timeout = 2`).
-- 15.3: Explicit route-level verification that MySQL 1062 on `uq_prof_active_slot`
+- Explicit route-level verification that MySQL 1062 on `uq_prof_active_slot`
   translates via `translate_db_conflict` to HTTP 409 Conflict (never 500).
-- 15.4: Outbox worker claim race (synchronized via asyncio.Event) and 5 consecutive
+- Outbox worker claim race (synchronized via asyncio.Event) and 5 consecutive
   failures following exponential backoff (10s, 30s, 90s, 270s) before marking FAILED.
 """
 
@@ -50,7 +50,7 @@ DB_CONFLICT_DETAIL = "This time slot is currently unavailable due to a concurren
 @pytest.mark.asyncio
 async def test_constraint_blocks_duplicate_active_slots_allows_history_and_reopen_when_free(client):
     """
-    Criterion 15.1:
+    Verifies that the active-slot uniqueness constraint:
     - Duplicate SCHEDULED or COMPLETED in the same (professional_id, start_at) fails with 1062.
     - Multiple CANCELLED and NO_SHOW rows in the same slot succeed.
     - Reopening CANCELLED -> SCHEDULED fails with 1062 while occupied, and succeeds once freed.
@@ -149,7 +149,7 @@ async def test_constraint_blocks_duplicate_active_slots_allows_history_and_reope
 @pytest.mark.asyncio
 async def test_lock_contention_returns_409_in_approximately_2_seconds(client):
     """
-    Criterion 15.2: Holding FOR UPDATE on the professional row in a separate transaction
+    Holding FOR UPDATE on the professional row in a separate transaction
     causes POST /v1/appointments on that professional to fail with HTTP 409 (from 1205
     via `translate_db_conflict`) in ~2s, not 50s.
     """
@@ -215,7 +215,7 @@ async def test_lock_contention_returns_409_in_approximately_2_seconds(client):
 @pytest.mark.asyncio
 async def test_route_translates_1062_duplicate_entry_to_409(client):
     """
-    Criterion 15.3: Explicit route-level verification that hitting MySQL 1062 on
+    Verifies that a MySQL 1062 duplicate-entry error on
     `uq_prof_active_slot` (bypassing availability_service) translates via
     `translate_db_conflict` into HTTP 409 Conflict instead of 500.
     """
@@ -274,7 +274,7 @@ async def test_route_translates_1062_duplicate_entry_to_409(client):
 
 @pytest.mark.asyncio
 async def test_outbox_worker_losing_claim_does_not_execute_action(client):
-    """Criterion 15.4 (Part A): Two concurrent claims on one event -> only winner executes."""
+    """Verifies that only one worker executes after concurrent claims on the same event."""
     async with db_module.engine.begin() as conn:
         event_id = await insert_outbox_event(
             conn,
@@ -311,7 +311,7 @@ async def test_outbox_worker_losing_claim_does_not_execute_action(client):
 @pytest.mark.asyncio
 async def test_outbox_event_failing_5_times_becomes_failed_with_expected_backoff(client):
     """
-    Criterion 15.4 (Part B): Five consecutive failures follow backoff (10s, 30s, 90s, 270s)
+    Five consecutive failures follow backoff (10s, 30s, 90s, 270s)
     and set status=FAILED and retry_count=5 on the 5th attempt.
     """
     async with db_module.engine.begin() as conn:

@@ -77,13 +77,27 @@ async def create_slot_atomically(
     notes: str | None = None,
 ) -> int | None:
     """
-    Reusable single-slot atomic creation primitive (Phase 14.1):
-    - Independent of FastAPI Request, HTTP responses, or audit logging.
-    - Acquires token-owned Redis lock -> opens transaction -> locks professional ->
-      guards waitlist -> checks uncached availability -> inserts SCHEDULED row ->
-      commits -> releases lock -> invalidates availability cache per committed item.
-    - Raises `SlotConflictError` (409) on concurrency/occupied slot, or `ValueError` (422)
-      on domain rules (non-operating day, inactive/unlinked procedure, etc.).
+    Creates an appointment for one slot atomically, independent of HTTP request handling.
+
+    Acquires a token-owned Redis lock, locks the professional, checks waitlist state
+    and uncached availability, inserts the appointment, and invalidates availability
+    cache after the transaction commits.
+
+    Args:
+        organization_id: ID of the organization that owns the appointment
+        customer_id: ID of the customer booking the appointment
+        professional_id: ID of the professional providing the service
+        procedure_id: ID of the procedure being booked
+        start_at: Requested appointment start time
+        status: Initial appointment status
+        notes: Optional appointment notes
+
+    Returns:
+        int | None: ID of the created appointment, if available
+
+    Raises:
+        SlotConflictError: If the slot is occupied, reserved, or concurrently claimed
+        ValueError: If domain rules make the requested appointment invalid
     """
     from app.api.v1.services.availability_service import availability_service
 
@@ -324,21 +338,31 @@ async def update_appointments(
     notes: str | None,
 ) -> dict | None:
     """
-    Updates or reschedules an appointment:
-    - When `start_at` is provided (reschedule):
-      1. Acquires Redis locks for origin and destination slots (sorted lexicographically).
-      2. Locks origin and destination professionals via `lock_professionals`.
-      3. Locks & re-reads old appointment (`FOR UPDATE`), validating status == SCHEDULED.
-      4. Validates uncached destination availability and derives `end_at` from procedure.
-      5. Guards destination slot against active waitlist offers/queues (`resolve_slot_status`).
-      6. UPDATEs old appointment to CANCELLED (freeing `active_slot` BEFORE insert).
-      7. INSERTs new SCHEDULED appointment with `rescheduled_from_id = old_id`.
-      8. Offers freed origin slot to next eligible waitlist entry (when origin != destination).
-      9. [Phase 10 hook] Outbox event for old freed slot.
-    - When `start_at` is None:
-      - Delegates CANCELLED / NO_SHOW to unified cancellation flow.
-      - Enforces locks & state machine for COMPLETED, reopening, or note/customer edits.
-      - Returns None when no fields effectively changed (route converts None -> 422).
+    Updates an appointment's status or reschedules it to another slot.
+
+    Rescheduling locks the origin and destination slots and professionals, validates
+    the appointment state and destination availability, replaces the appointment,
+    offers the freed origin slot to an eligible waitlist entry, and records an outbox
+    event in the same transaction. Status-only changes use the cancellation flow or
+    enforce the appointment state machine. Returns None when no fields effectively change.
+
+    Args:
+        id: ID of the appointment to update
+        organization_id: ID of the organization that owns the appointment
+        customer_id: ID of the customer associated with the appointment
+        professional_id: ID of the target professional
+        procedure_id: ID of the procedure being booked
+        start_at: Optional destination start time for rescheduling
+        end_at: Optional end time (the procedure duration determines it on reschedule)
+        status: Optional target appointment status
+        notes: Optional appointment notes
+
+    Returns:
+        dict | None: Updated appointment data, or None if not found or unchanged
+
+    Raises:
+        InvalidAppointmentTransitionError: If the requested status conflicts with rescheduling
+        SlotConflictError: If the appointment or destination slot cannot be updated
     """
     from app.api.v1.services.availability_service import availability_service
     from app.api.v1.services.organization_settings_service import (
@@ -461,13 +485,13 @@ async def update_appointments(
                     if resolve_slot_status(dest_entries) in (SlotState.OFFERED, SlotState.BLOCKED):
                         raise SlotConflictError("This time slot is reserved for the waitlist.")
 
-                    # Step 5: UPDATE old row to CANCELLED FIRST
+                    # Free the active slot before inserting the replacement appointment.
                     await conn.execute(
                         text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
                         {"id": id},
                     )
 
-                    # Step 6: INSERT new row pointing to old appointment via rescheduled_from_id
+                    # Link the replacement appointment to the original appointment.
                     new_notes = notes if notes is not None else current.get("notes")
 
                     await conn.execute(
@@ -498,7 +522,7 @@ async def update_appointments(
                     new_id_res = await conn.execute(text("SELECT LAST_INSERT_ID()"))
                     new_appointment_id = int(new_id_res.scalar())
 
-                    # Step 7: Offer freed origin slot to next eligible waitlist entry
+                    # Offer the freed origin slot to the next eligible waitlist entry.
                     if not is_same_slot:
                         settings = await get_organization_settings(int(organization_id))
                         offer_minutes = int(settings["waitlist_offer_minutes"]) if settings else 13
@@ -513,7 +537,7 @@ async def update_appointments(
                             conn=conn,
                         )
 
-                        # Step 10.1: Persist outbox event for freed origin slot inside same tx
+                        # Persist the freed-slot event in the same transaction.
                         outbox_event_id = await insert_outbox_event(
                             conn,
                             event_type=EVENT_APPOINTMENT_SLOT_RELEASED,
@@ -636,6 +660,12 @@ async def update_appointments(
 async def appointment_completed(appointment_id: int) -> bool:
     """
     Marks a SCHEDULED appointment as COMPLETED using Redis lock + FOR UPDATE re-read.
+
+    Args:
+        appointment_id: The ID of the appointment to update
+
+    Returns:
+        bool: True when the update is successful
     """
     existing = await search_appointment_by_id(appointment_id)
     if existing is None:
@@ -726,14 +756,32 @@ async def cancel_appointment_with_waitlist(
     notes: str | None = None,
 ) -> tuple[bool, dict | None]:
     """
-    Unified cancellation / no-show transition used by DELETE, ROOT DELETE, and PATCH (CANCELLED / NO_SHOW):
-    1. Acquire Redis slot lock based on initial appointment snapshot.
-    2. Open DB transaction.
-    3. Lock professional row, then lock & re-read appointment row (`FOR UPDATE`).
-    4. Validate status is still `SCHEDULED`.
-    5. Update status (and optional notes) in the same UPDATE (MySQL recomputes `active_slot` to NULL).
-    6. Offer freed slot to next eligible waitlist entry within the same transaction.
-    7. Release Redis lock in `finally` and invalidate appointment cache after commit.
+    Executes the unified cancellation or no-show transition for an appointment.
+
+    Acquires a token-owned Redis slot lock, locks the professional and appointment
+    rows with `FOR UPDATE`, validates that the appointment is still `SCHEDULED`,
+    updates its status (and optional notes), offers the freed slot to the next
+    eligible waitlist entry, persists an outbox event in the same transaction,
+    releases the Redis lock, invalidates availability caches, and dispatches the
+    outbox task post-commit.
+
+    Args:
+        appointment: Snapshot dictionary of the appointment to cancel
+        offer_minutes: Offer expiration duration in minutes for the next waitlist entry
+        now: Current UTC naive timestamp
+        target_status: Final status to apply (`CANCELLED` or `NO_SHOW`)
+        notes: Optional updated notes to persist atomically with the status change
+
+    Returns:
+        tuple[bool, dict | None]: `(True, offered_entry)` where `offered_entry` is
+            the newly offered waitlist record or `None` if no eligible entry exists
+
+    Raises:
+        ValueError: If `target_status` is not `CANCELLED` or `NO_SHOW`, or if the
+            appointment no longer exists
+        SlotConflictError: If the slot lock is busy, the slot/professional changed
+            concurrently, the appointment is not `SCHEDULED`, or a DB lock/deadlock
+            conflict occurs
     """
     if target_status not in ("CANCELLED", "NO_SHOW"):
         raise ValueError(f"Invalid cancellation target status: {target_status}")
@@ -783,7 +831,7 @@ async def cancel_appointment_with_waitlist(
                     conn=conn,
                 )
 
-                # Step 10.1: Persist outbox event inside the same transaction
+                # Persist the slot-release event in the same transaction.
                 outbox_event_id = await insert_outbox_event(
                     conn,
                     event_type=EVENT_APPOINTMENT_SLOT_RELEASED,

@@ -1,16 +1,16 @@
 """
-Integration tests for Phase 9 (Rescheduling):
-- Criterion 9.1: Reschedule cancels old appointment (active_slot NULL), creates new appointment
+Integration coverage for appointment rescheduling:
+- Rescheduling cancels the old appointment (active_slot NULL), creates a new appointment
   with rescheduled_from_id, and offers freed origin slot to waitlist.
-- Criterion 9.2: Cross-professional reschedule locks both professionals deterministically
+- Cross-professional rescheduling locks both professionals deterministically
   and moves active_slot to the destination professional.
-- Criterion 9.3: Mandatory rollback test — forcing destination INSERT failure (1062) after
+- A destination INSERT failure (1062) after
   cancelling old appointment rolls back both changes, keeping old appointment SCHEDULED.
-- Criterion 9.4: Concurrent reschedules to the same destination slot yield one 200 and one 409,
+- Concurrent reschedules to the same destination slot yield one 200 and one 409,
   leaving exactly one SCHEDULED row at the destination.
-- Criterion 9.5: Rescheduling to the exact same slot (origin == destination) succeeds via
+- Rescheduling to the exact same slot (origin == destination) succeeds via
   UPDATE-before-INSERT without violating uq_prof_active_slot.
-- Criterion 9.6: Route fixes — ignores client end_at, returns 422 when no fields change,
+- Rescheduling ignores client end_at, returns 422 when no fields change,
   and records rescheduled_from_id / previous_appointment_id in audit_logs.
 """
 
@@ -87,7 +87,7 @@ async def _book_slot(
 @pytest.mark.asyncio
 async def test_reschedule_cancels_old_creates_new_and_offers_origin_to_waitlist(client):
     """
-    Criterion 9.1 & 9.6:
+    Verifies rescheduling behavior:
 - Old appointment transitions to CANCELLED with active_slot IS NULL.
 - New appointment is created with SCHEDULED, rescheduled_from_id == old_id, and
       end_at derived from procedure duration (ignoring client end_at).
@@ -241,7 +241,7 @@ async def test_reschedule_cancels_old_creates_new_and_offers_origin_to_waitlist(
 @pytest.mark.asyncio
 async def test_reschedule_across_different_professionals(client):
     """
-    Criterion 9.2: Rescheduling to another professional locks both professionals
+    Rescheduling to another professional locks both professionals
     and moves active_slot to the destination professional.
     """
     root = await api_register_root(client)
@@ -365,7 +365,7 @@ async def test_reschedule_across_different_professionals(client):
 @pytest.mark.asyncio
 async def test_reschedule_rollback_restores_old_appointment_when_insert_fails(client):
     """
-    Criterion 9.3 (Mandatory Rollback Test):
+    Verifies that the transaction rolls back when:
     Simulate availability returning destination slot as free while another active row
     already occupies destination in DB. The destination INSERT hits MySQL 1062, and the
     transaction ROLLBACK must restore the original appointment to SCHEDULED with active_slot intact.
@@ -439,7 +439,7 @@ async def test_reschedule_rollback_restores_old_appointment_when_insert_fails(cl
 @pytest.mark.asyncio
 async def test_concurrent_reschedules_to_same_destination_one_200_one_409(client):
     """
-    Criterion 9.4: Two appointments rescheduled simultaneously to the same destination slot
+    Two appointments rescheduled simultaneously to the same destination slot
     result in one 200 OK and one 409 Conflict, with exactly one SCHEDULED row at destination.
     """
     root = await api_register_root(client)
@@ -521,7 +521,7 @@ async def test_concurrent_reschedules_to_same_destination_one_200_one_409(client
 @pytest.mark.asyncio
 async def test_reschedule_to_exact_same_slot_succeeds_and_noop_patch_returns_422(client):
     """
-    Criterion 9.5 & 9.6:
+    Verifies that:
     - Rescheduling to the exact same slot (origin == destination) succeeds because
       UPDATE-before-INSERT frees active_slot before inserting the replacement row.
     - Calling PATCH with no changed fields returns 422 Unprocessable Entity.

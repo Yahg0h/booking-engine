@@ -1,5 +1,7 @@
 """
-Domain exceptions and database error translation helpers for concurrency conflicts.
+Domain concurrency exceptions and MySQL error translation helpers.
+Maps MySQL 1062 (Duplicate entry), 1205 (Lock wait timeout), and 1213 (Deadlock)
+into domain exceptions handled as HTTP 409 Conflict.
 """
 
 from collections.abc import Generator
@@ -40,8 +42,18 @@ def translate_db_conflict(
     message: str = "This time slot is currently unavailable due to a concurrent update. Please try again.",
 ) -> Generator[None]:
     """
-    Context manager that translates MySQL 1062 (Duplicate entry),
-    1205 (Lock wait timeout exceeded), and 1213 (Deadlock found) into `SlotConflictError`.
+    Context manager that translates MySQL 1062, 1205, and 1213 errors into `SlotConflictError`.
+
+    Args:
+        message: Error message attached to the raised `SlotConflictError`
+
+    Yields:
+        None
+
+    Raises:
+        SlotConflictError: When MySQL raises error code 1062, 1205, or 1213
+        IntegrityError: For non-duplicate integrity errors (e.g. foreign key violations)
+        OperationalError: For database operational errors other than lock timeout or deadlock
     """
     try:
         yield

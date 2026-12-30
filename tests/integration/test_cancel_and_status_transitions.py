@@ -1,13 +1,13 @@
 """
-Integration tests for Cancellation segment:
-- Criterion 8.1: Unified cancellation flow across DELETE, PATCH CANCELLED, and PATCH NO_SHOW
+Integration tests for cancellation and appointment status transitions:
+- DELETE, PATCH CANCELLED, and PATCH NO_SHOW share the same cancellation flow
   (Redis lock -> professional FOR UPDATE -> appointment FOR UPDATE -> active_slot NULL -> waitlist offer).
-- Criterion 8.2: Cancelling an already CANCELLED appointment fails with business conflict (409) without modifying DB.
-- Criterion 8.3: Status transitions via PATCH:
+- Cancelling an already CANCELLED appointment fails with business conflict (409) without modifying DB.
+- PATCH status transitions:
   - SCHEDULED -> COMPLETED uses lock/re-read and keeps active_slot occupied.
   - SCHEDULED -> CANCELLED / NO_SHOW frees active_slot (NULL) and triggers waitlist offer.
   - Reopening CANCELLED -> SCHEDULED acquires lock, enforces uq_prof_active_slot (409 if taken), or succeeds if free.
-- Criterion 8.4: Concurrent DELETE (cancel) vs PATCH (COMPLETED) race leaves DB consistent (one succeeds, one fails with 409, zero 500s).
+- Concurrent DELETE (cancel) vs PATCH (COMPLETED) leaves the database consistent (one succeeds, one fails with 409, zero 500s).
 """
 
 import asyncio

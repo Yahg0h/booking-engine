@@ -1,9 +1,9 @@
 """
-Integration tests for Phase 12 (Waitlist integration with `slot_lock_key`):
-- 12.1: Offer lock key matches direct appointment creation lock key for the exact same slot.
-- 12.1 (Worker): `expire_overdue_offers` skips locked slots without incrementing `errors` and processes on next cycle.
-- 12.2 & 12.3: Race between confirming a waitlist offer and direct booking on the same slot -> one wins, other gets 409.
-- 12.2: Confirming an expired offer fails and never creates a SCHEDULED appointment.
+Integration tests for shared slot locks across waitlist and appointment operations:
+- Waitlist offers use the same lock key as direct appointment creation for the exact same slot.
+- `expire_overdue_offers` skips locked slots without incrementing `errors` and processes them on the next cycle.
+- Race between confirming a waitlist offer and direct booking on the same slot -> one wins, other gets 409.
+- Confirming an expired offer fails and never creates a SCHEDULED appointment.
 """
 
 import asyncio
@@ -32,7 +32,7 @@ from tests.integration.helpers import (
 @pytest.mark.asyncio
 async def test_offer_and_direct_booking_generate_identical_slot_lock_keys(client):
     """
-    Criterion 12.1: Declining/offering a waitlist slot acquires the exact same
+    Declining or offering a waitlist slot acquires the exact same
     `lock:slot:{professional_id}:{epoch}` key used by direct appointment creation.
     """
     root = await api_register_root(client)
@@ -130,7 +130,7 @@ async def test_expiration_worker_skips_locked_slot_without_error_and_processes_n
     client,
 ):
     """
-    Criterion 12.1 (Worker): When a slot lock is held by the API, `expire_overdue_offers`
+    When a slot lock is held by the API, `expire_overdue_offers`
     skips the candidate without incrementing `errors` and processes it on the next cycle.
     """
     root = await api_register_root(client)
@@ -210,7 +210,7 @@ async def test_expiration_worker_skips_locked_slot_without_error_and_processes_n
 @pytest.mark.asyncio
 async def test_concurrent_confirm_offer_and_direct_booking_only_one_wins(client):
     """
-    Criteria 12.2 & 12.3: Racing `POST /v1/waitlist/{id}/confirm` against direct
+    Racing `POST /v1/waitlist/{id}/confirm` against direct
     `POST /v1/appointments` on the same slot results in exactly one winner and one 409.
     """
     root = await api_register_root(client)

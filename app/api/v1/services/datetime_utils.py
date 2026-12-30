@@ -1,5 +1,6 @@
 """
-Datetime normalization helpers for consistent UTC storage and lock key generation.
+UTC normalization and second-precision datetime utilities used at API boundaries
+and lock key generation.
 """
 
 from datetime import datetime, timezone
@@ -7,11 +8,13 @@ from datetime import datetime, timezone
 
 def normalize_start_at(value: datetime) -> datetime:
     """
-    Normalizes a datetime to naive UTC truncated to whole seconds.
+    Converts an aware datetime to UTC, strips tzinfo, and truncates microseconds.
 
-    - Converts timezone-aware datetimes to UTC first.
-    - Treats timezone-naive datetimes as already in UTC.
-    - Strips tzinfo and truncates microseconds to zero.
+    Args:
+        dt: The datetime object to normalize
+
+    Returns:
+        datetime: Naive UTC datetime with `microsecond=0`
     """
     if value.tzinfo is None:
         utc_dt = value

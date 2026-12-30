@@ -1,5 +1,7 @@
 """
-Deterministic row-level locking helpers for professionals to prevent deadlocks.
+Deterministic row-level locking helpers for professionals.
+Acquires InnoDB `FOR UPDATE` locks in ascending ID order to prevent deadlocks
+across concurrent cross-professional operations.
 """
 
 from collections.abc import Sequence
@@ -16,7 +18,12 @@ async def lock_professionals(
     Deduplicates and sorts `professional_ids` in ascending order, then acquires
     InnoDB `FOR UPDATE` row locks in deterministic order.
 
-    Returns the list of professional IDs in the exact order they were locked.
+    Args:
+        conn: Active SQLAlchemy async database connection
+        professional_ids: Sequence of professional IDs to lock
+
+    Returns:
+        list[int]: Deduplicated professional IDs in the exact ascending order locked
     """
     ordered_ids = sorted({int(pid) for pid in professional_ids})
     if not ordered_ids:

@@ -1,5 +1,5 @@
 """
-Integration tests for Phase 3 database schema:
+Integration tests for database constraints and transactional outbox schema:
 - appointments.active_slot generated STORED column & uq_prof_active_slot
 - appointments.rescheduled_from_id self-referencing FK
 - outbox_events table structure & sweeper index usage (EXPLAIN)
@@ -198,7 +198,7 @@ async def test_active_slot_generated_column_and_unique_constraint(client):
 @pytest.mark.asyncio
 async def test_rescheduled_from_id_foreign_key_constraint(client):
     """
-    Criterion 3.4:
+    Verifies that the rescheduled_from_id foreign key:
     - rescheduled_from_id accepts NULL and valid appointment IDs.
     - rescheduled_from_id rejects non-existent appointment IDs (FK error 1452).
     """

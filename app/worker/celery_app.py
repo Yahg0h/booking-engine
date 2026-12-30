@@ -1,3 +1,7 @@
+"""
+Celery application and beat schedule configuration for Booking Engine.
+"""
+
 import os
 from urllib.parse import quote_plus
 

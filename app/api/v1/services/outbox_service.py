@@ -1,10 +1,6 @@
 """
-Transactional Outbox service:
-- Atomic insertion inside business transactions (Step 10.1).
-- Atomic conditional claim & retry state machine (Steps 10.3, 10.4, 10.5).
-- Idempotent handler using `waitlist_entries.notified_at` (Step 10.6).
-- Safe post-commit dispatch helper (Step 10.7).
-- Sweeper recovery for stale PENDING (>25s) and stuck PROCESSING (>120s) rows (Steps 11.1, 11.2).
+Transactional Outbox persistence, worker claim state machine, exponential backoff,
+idempotent external notification handler, and periodic sweeper recovery.
 """
 
 import json
@@ -25,7 +21,15 @@ OUTBOX_BACKOFF_SECONDS: tuple[int, ...] = (10, 30, 90, 270)
 
 
 def compute_retry_countdown(retry_count: int) -> int:
-    """Returns exponential backoff countdown in seconds (10s, 30s, 90s, 270s)."""
+    """
+    Calculates the backoff delay in seconds for a failed outbox attempt.
+
+    Args:
+        retry_count: The current attempt number (1-based)
+
+    Returns:
+        int: Backoff delay in seconds (`10`, `30`, `90`, or `270`)
+    """
     index = max(0, min(retry_count - 1, len(OUTBOX_BACKOFF_SECONDS) - 1))
     return OUTBOX_BACKOFF_SECONDS[index]
 
@@ -38,8 +42,16 @@ async def insert_outbox_event(
     payload: dict[str, Any],
 ) -> int:
     """
-    Step 10.1: Inserts an outbox event row within an active transaction.
-    Automatically rolls back if the enclosing transaction fails.
+    Persists an outbox event inside an active database transaction.
+
+    Args:
+        conn: Active SQLAlchemy async connection participating in the business transaction
+        event_type: Domain event identifier (e.g., `APPOINTMENT_SLOT_RELEASED`)
+        aggregate_id: ID of the primary entity that emitted the event
+        payload: JSON-serializable event metadata dictionary
+
+    Returns:
+        int: The newly inserted `outbox_events.id`
     """
     await conn.execute(
         text(
@@ -60,9 +72,14 @@ async def insert_outbox_event(
 
 def dispatch_outbox_event(event_id: int) -> None:
     """
-    Step 10.7: Enqueues `process_outbox_event` after COMMIT.
-    Swallows broker dispatch errors safely because the periodic sweeper recovers
-    any PENDING event older than 25 seconds.
+    Enqueues `process_outbox_event` to Celery after transaction commit.
+    Broker dispatch failures are logged and safely recovered by the periodic sweeper.
+
+    Args:
+        event_id: The ID of the committed outbox event to enqueue
+
+    Returns:
+        None
     """
     from app.worker.tasks.outbox_tasks import process_outbox_event
 
@@ -82,9 +99,17 @@ async def _execute_outbox_handler(
     now: datetime,
 ) -> None:
     """
-    Step 10.6: Idempotent external side-effect handler.
-    Re-reads DB state before acting and uses `notified_at` so duplicate executions
-    never emit duplicate customer notifications.
+    Executes the external side-effect for an outbox event idempotently.
+    Re-reads `waitlist_entries` with `FOR UPDATE` and uses `notified_at` so
+    duplicate executions never trigger duplicate customer notifications.
+
+    Args:
+        conn: Active SQLAlchemy async database connection
+        event_row: Claimed row dictionary from `outbox_events`
+        now: Current UTC naive timestamp
+
+    Returns:
+        None
     """
     raw_payload = event_row["payload"]
     payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
@@ -139,17 +164,20 @@ async def process_single_outbox_event(
     handler_override=None,
 ) -> dict[str, Any]:
     """
-    Steps 10.3, 10.4, 10.5, 10.6:
-    1. Atomically claims the event (`PENDING` or stale `PROCESSING > 120s`) and increments `retry_count`.
-    2. Executes the idempotent handler.
-    3. On success -> marks `PROCESSED` with `processed_at`.
-    4. On failure -> if `retry_count < 5`, returns to `PENDING` with backoff countdown;
-       if `retry_count >= 5`, marks `FAILED` and logs structured error.
+    Claims and processes a single outbox event using conditional atomic updates.
+
+    Args:
+        event_id: The ID of the outbox event to process
+        db_engine: Optional async engine override (used by isolated Celery workers)
+        handler_override: Optional async callable override for testing failure/race paths
+
+    Returns:
+        dict[str, Any]: Processing outcome (`PROCESSED`, `SKIPPED`, `RETRY_SCHEDULED`, or `FAILED`)
     """
     target_engine = db_engine or engine
     now_naive = datetime.now(UTC).replace(tzinfo=None)
 
-    # Step 10.3: Atomic claim
+    # Claim the event atomically so only one worker can process it.
     async with target_engine.begin() as conn:
         claim_res = await conn.execute(
             text(
@@ -182,7 +210,7 @@ async def process_single_outbox_event(
         async with target_engine.begin() as conn:
             await handler(conn, event_row, now_naive)
 
-            # Step 10.5: Mark PROCESSED
+            # Mark the event processed after the handler succeeds.
             await conn.execute(
                 text(
                     """
@@ -201,7 +229,7 @@ async def process_single_outbox_event(
             "retry_count": current_retry,
         }
     except Exception as exc:
-        # Step 10.4: Failure handling with DB retry_count as single source of truth
+        # Use the persisted retry count to schedule retries or mark permanent failure.
         if current_retry < OUTBOX_MAX_RETRIES:
             countdown = compute_retry_countdown(current_retry)
             async with target_engine.begin() as conn:
@@ -262,17 +290,19 @@ async def sweep_outbox_events(
     db_engine: AsyncEngine | None = None,
 ) -> dict[str, int]:
     """
-    Steps 11.1 & 11.2:
-    - Step 11.2: Rescues stuck `PROCESSING` rows older than 120s back to `PENDING`
-      WITHOUT incrementing `retry_count`.
-    - Step 11.1: Finds `PENDING` rows with `next_attempt_at <= NOW() - INTERVAL 25 SECOND`,
-      pushes `next_attempt_at` forward by 60s to prevent duplicate broker enqueues on the
-      next 30s tick, and dispatches them to Celery.
+    Recovers stuck `PROCESSING` events (>120s) without incrementing `retry_count`
+    and dispatches eligible `PENDING` events (`next_attempt_at <= NOW() - 25s`).
+
+    Args:
+        db_engine: Optional async engine override (used by isolated Celery workers)
+
+    Returns:
+        dict[str, int]: Counts of `rescued_processing` and `dispatched_pending` events
     """
     target_engine = db_engine or engine
 
     async with target_engine.begin() as conn:
-        # Step 11.2: Recover crashed PROCESSING events without incrementing retry_count
+        # Recover stale PROCESSING events without incrementing retry_count.
         rescue_res = await conn.execute(
             text(
                 """
@@ -285,7 +315,7 @@ async def sweep_outbox_events(
         )
         rescued_count = int(rescue_res.rowcount or 0)
 
-        # Step 11.1: Fetch PENDING events eligible for attempt (uses idx_outbox_status_next_attempt)
+        # Fetch eligible PENDING events using the status and next-attempt index.
         pending_res = await conn.execute(
             text(
                 """

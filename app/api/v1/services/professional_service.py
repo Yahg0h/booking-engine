@@ -513,12 +513,28 @@ async def approve_blackout_with_waitlist(
     ip_address: str | None = None,
 ) -> tuple[dict | None, list[dict], bool]:
     """
-    Approves a PENDING blackout (status='ACCEPTED') and cancels all overlapping active
-    waitlist entries in a single atomic transaction.
+    Approves a PENDING blackout (`status='ACCEPTED'`) and cancels all overlapping
+    active waitlist entries in a single atomic transaction.
 
-    - If already ACCEPTED: returns (blackout, [], False) idempotently without re-running.
-    - If REJECTED (or any status other than PENDING): raises ValueError (route -> 409).
-    Returns (blackout_or_none, cancelled_waitlist_entries, was_transitioned).
+    If the blackout is already `ACCEPTED`, returns idempotently without re-running
+    or invalidating the cache. After committing a new approval, invalidates the
+    availability cache.
+
+    Args:
+        blackout_id: The ID of the blackout request to approve
+        org_id: The ID of the organization owning the blackout
+        actor_user_id: The ID of the user approving the blackout (or None if system)
+        ip_address: Optional client IP address recorded in audit logs
+
+    Returns:
+        tuple[dict | None, list[dict], bool]: `(blackout, cancelled_entries, was_transitioned)`
+            where `blackout` is the updated record (or `None` if not found),
+            `cancelled_entries` is the list of affected waitlist entries, and
+            `was_transitioned` indicates whether the status changed from `PENDING` to `ACCEPTED`
+
+    Raises:
+        ValueError: If the blackout status is not `PENDING` or `ACCEPTED` (e.g. `REJECTED`)
+        SlotConflictError: If a database lock timeout (1205) or deadlock (1213) occurs
     """
     with translate_db_conflict():
         async with engine.begin() as conn:

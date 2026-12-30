@@ -1,5 +1,5 @@
 """
-Integration tests for Phase 14.1:
+Integration tests for the atomic slot creation primitive:
 - `create_slot_atomically` can be called in a sequential loop without HTTP Request context,
   committing valid slots, isolating per-slot conflicts (`SlotConflictError`) and domain errors
   (`ValueError`), and invalidating cache per committed item.
@@ -23,7 +23,7 @@ from tests.integration.helpers import setup_appointment_prerequisites
 @pytest.mark.asyncio
 async def test_create_slot_atomically_in_loop_isolates_conflicts_and_domain_errors(client):
     """
-    Criterion 14.1: Calling `create_slot_atomically` sequentially across multiple dates:
+    Calling `create_slot_atomically` sequentially across multiple dates:
     - Commits valid slots independently.
     - Raises `SlotConflictError` on occupied slots without rolling back prior committed slots.
     - Raises `ValueError` on domain rule violations (e.g., non-operating weekday).

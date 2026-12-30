@@ -63,7 +63,7 @@ async def _seed_two_professionals(client) -> tuple[int, int]:
 @pytest.mark.asyncio
 async def test_lock_professionals_sorts_and_deduplicates_ids(client):
     """
-    Criterion 6.1:
+    Verifies that locking professional IDs:
     - Calling with [prof_b, prof_a] (where prof_b > prof_a) locks and returns [prof_a, prof_b].
     - Calling with [prof_a, prof_a] deduplicates and returns [prof_a].
     """

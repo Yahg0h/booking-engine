@@ -105,16 +105,21 @@ booking-engine/
 │   │           ├── auth_service.py
 │   │           ├── availability_service.py
 │   │           ├── cache_service.py       # Redis locks, caching decorator, and helpers
+│   │           ├── concurrency_errors.py  # Domain conflict exceptions and MySQL error translation
 │   │           ├── customer_service.py
+│   │           ├── datetime_utils.py      # UTC datetime normalization and timezone helpers
 │   │           ├── idempotency_service.py # Redis check/store for idempotent requests
 │   │           ├── organization_service.py
 │   │           ├── organization_settings_service.py
+│   │           ├── outbox_service.py      # Transactional outbox persistence, retries, and sweeper
 │   │           ├── password_service.py
 │   │           ├── permission_service.py
 │   │           ├── procedure_service.py
+│   │           ├── professional_locks.py  # Deterministic row-level FOR UPDATE locking for professionals
 │   │           ├── professional_service.py
 │   │           ├── report_generator.py    # PDF and CSV file generation
 │   │           ├── report_service.py      # Report data queries via pandas
+│   │           ├── slot_lock.py           # Token-owned Redis distributed locks per time slot
 │   │           ├── statistics_service.py  # Statistics and metrics aggregation
 │   │           ├── user_service.py
 │   │           ├── waitlist_rules.py      # Pure waitlist rules (no database access)
@@ -122,7 +127,8 @@ booking-engine/
 │   ├── worker/
 │   │   ├── celery_app.py           # Celery application and beat schedule
 │   │   └── tasks/
-│   │       └── waitlist_tasks.py   # Periodic offer expiration task
+│   │       ├── outbox_tasks.py     # Celery tasks for outbox event processing and 30s sweeper
+│   |       └── waitlist_tasks.py   # Periodic offer expiration task
 │   ├── config.py                   # Environment settings via pydantic-settings
 │   ├── database.py                 # SQLAlchemy async engine setup
 │   ├── logging_config.py           # Structured logging configuration
@@ -151,7 +157,7 @@ booking-engine/
 
 ## Database Schema
 
-The database (`booking_engine`) is built by Alembic migrations in [`migrations/versions/`](migrations/versions). The first migration applies [`schema.sql`](schema.sql), which defines the baseline; later migrations change it. `schema.sql` is never edited. The database contains 12 tables:
+The database (`booking_engine`) is built by Alembic migrations in [`migrations/versions/`](migrations/versions). The first migration applies [`schema.sql`](schema.sql), which defines the baseline; later migrations change it. `schema.sql` is never edited. The database contains 13 tables:
 
 | Table | Description |
 |---|---|
@@ -164,9 +170,10 @@ The database (`booking_engine`) is built by Alembic migrations in [`migrations/v
 | `working_hours` | Weekly schedule for each professional (one record per weekday). |
 | `blackouts` | Time-off blocks requested by professionals, with approval workflow (`PENDING` → `ACCEPTED`/`REJECTED`). |
 | `customers` | End-users of the booking service, scoped to an organization. |
-| `appointments` | Booked sessions linking a customer, professional, and procedure with a start/end time and status. |
+| `appointments` | Booked sessions linking a customer, professional, and procedure with a start/end time and status. `active_slot` is a generated column: it equals `start_at` for `SCHEDULED` and `COMPLETED` rows and `NULL` otherwise, and it is unique per professional. `rescheduled_from_id` points to the row a rescheduled appointment replaced. |
 | `waitlist_entries` | Customers queued for a specific professional and start time. Holds the entry status, offer expiration, attempts, cooldown, and exit reason. |
 | `audit_logs` | Append-only log of all mutations, with actor, entity, old/new values, and IP address. |
+| `outbox_events` | Events written in the same transaction as a change (for example, a slot released by a cancellation). Holds the status (`PENDING`, `PROCESSING`, `PROCESSED`, `FAILED`), the retry count, and the next attempt time. |
 
 **Key relationships:**
 
@@ -184,6 +191,7 @@ customers     ──< appointments (1:N)
 procedures    ──< appointments (1:N)
 professionals ──< waitlist_entries (1:N)
 customers     ──< waitlist_entries (1:N)
+appointments  ──> appointments (rescheduled_from_id)
 ```
 
 ### Database Migrations
@@ -208,6 +216,8 @@ Rules:
 - Migrations run as a separate step (`alembic upgrade head`), never on application startup.
 
 > **Upgrading an existing environment:** the waitlist revisions add columns to `organization_settings` and create `waitlist_entries`. A MySQL data volume created by an older version has no migration history, so run `docker compose down -v` and start again to rebuild the schema from the migrations. This deletes the local database.
+
+> **Concurrency revisions:** `ffc89e0f0b9e` adds `active_slot` (with its unique constraint), `rescheduled_from_id`, and `outbox_events`. `424efe009d40` adds `next_attempt_at` to `outbox_events`. The unique constraint fails if the database already has two `SCHEDULED` or `COMPLETED` appointments for the same professional and start time. Resolve those duplicates before running `alembic upgrade head`; the revisions do not remove them. A volume from an older version needs the same `docker compose down -v` reset described above.
 
 ---
 
@@ -309,15 +319,15 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 The API will be available at `http://localhost:8000`.  
 Interactive docs: `http://localhost:8000/docs`
 
-**7. (Optional) Start the waitlist worker and scheduler**
+**7. (Optional) Start the background worker and scheduler**
 
-Offer expiration runs as a Celery task. Without these two processes, expired offers are not released automatically. Run them in two separate terminals, from the project root with the virtual environment active:
+Waitlist offer expiration and the outbox sweeper run as Celery tasks. Without these two processes, expired offers are not released automatically and outbox events are not delivered. Run them in two separate terminals, from the project root with the virtual environment active:
 
 ```bash
-# Worker: consumes the `waitlist` queue
-celery -A app.worker.celery_app:celery_app worker -Q waitlist --loglevel=info
+# Worker: consumes the `waitlist` and `outbox` queues
+celery -A app.worker.celery_app:celery_app worker -Q waitlist,outbox --loglevel=info
 
-# Scheduler: enqueues the expiration task every minute
+# Scheduler: enqueues the expiration task every minute and the outbox sweeper every 30 seconds
 celery -A app.worker.celery_app:celery_app beat --schedule=/tmp/celerybeat-schedule --loglevel=info
 ```
 
@@ -361,8 +371,8 @@ This starts six services:
 - `redis` — Redis cache, lock store, and Celery broker
 - `migrate` — runs `alembic upgrade head` once and exits. The other application services only start after it succeeds.
 - `api` — FastAPI application on port `8000`
-- `worker` — Celery worker consuming the `waitlist` queue (expiration of waitlist offers)
-- `beat` — Celery scheduler that enqueues the expiration task every minute. It only schedules; the worker runs the task.
+- `worker` — Celery worker consuming the `waitlist` and `outbox` queues (waitlist offer expiration and outbox event delivery)
+- `beat` — Celery scheduler that enqueues the expiration task every minute and the outbox sweeper every 30 seconds. It only schedules; the worker runs the tasks.
 
 The Redis service requires a password (`REDIS_PASSWORD`). The `db` and `redis` services are not published to the host by `compose.yaml`; they are reachable only from the other containers on the Compose network.
 
@@ -589,7 +599,24 @@ Query parameters: `organization_id`, `professional_id`, `procedure_id`, `date`
 | `PATCH` | `/v1/appointments/{id}` | Update an appointment | OWNER / STAFF / ROOT |
 | `DELETE` | `/v1/appointments/{id}` | Cancel an appointment. If the slot has a waitlist, the next eligible customer receives an offer in the same transaction | OWNER / STAFF / ROOT |
 
-> **Known limitation:** `POST /v1/appointments` (direct booking) does not yet consult the waitlist. A slot that has an active offer or waiting customers can still be booked directly.
+#### Appointment error responses
+
+Requests that change the schedule take a Redis slot lock and then lock the database rows (see [Concurrency](#concurrency)). When the slot is busy, the request fails at once instead of waiting.
+
+| Code | HTTP | Route | When |
+|---|---|---|---|
+| `Slot is currently being updated. Please try again.` | `409` | `POST`, `PATCH`, `DELETE` | Another request holds the slot lock. `POST` uses `Slot no longer available. Please try again.` for the same case |
+| `This time slot is currently unavailable due to a concurrent update. Please try again.` | `409` | `POST`, `PATCH`, `DELETE` | MySQL reported a duplicate active slot (1062), a lock wait timeout (1205), or a deadlock (1213) |
+| `This time slot is reserved for the waitlist.` | `409` | `POST`, `PATCH` | The slot has an active waitlist offer or a waiting queue |
+| `Selected time is not available.` | `409` | `POST`, `PATCH` | The slot is not in the professional's availability (for example, it is already booked) |
+| `Cannot reopen a COMPLETED appointment.` | `409` | `PATCH` | A completed appointment was asked to change to a status that would reopen it |
+| `Professional or procedure does not belong to the specified organization.` | `422` | `POST` | The professional or procedure belongs to another organization |
+| `The appointment date must be from today onwards.` | `422` | `POST`, `PATCH` | The requested date is in the past |
+| Other business rule violations | `422` | `POST`, `PATCH` | Raised by the service as a `ValueError`, for example when the professional does not offer the procedure or the time is outside working hours |
+| `No fields to update.` | `422` | `PATCH` | The request changed nothing |
+| `Cannot cancel appointment less than N hours before the scheduled time.` | `422` | `DELETE` | The cancellation buffer of the organization has not been reached |
+
+Direct booking (`POST /v1/appointments`) checks the waitlist inside the locked section. A slot with an active offer or waiting customers returns `409`.
 
 ---
 
@@ -819,8 +846,62 @@ When an entry is closed or cancelled for a reason that the customer should hear 
 ### Limitations
 
 - The system does not send messages. Staff contact customers by phone and use the routes above to record what happened.
-- Direct booking through `POST /v1/appointments` does not consult the waitlist yet (see the note in [Appointments](#appointments)).
 - Customer notifications are not automatic, so `notified_at` only records what staff reported.
+
+---
+
+## Concurrency
+
+Changes to the same professional's schedule are serialized in layers. Each layer catches a different kind of race, and a request that loses at any layer gets a `409` instead of a corrupted schedule.
+
+### Slot key and database constraint
+
+- The Redis key for a slot is `lock:slot:{professional_id}:{utc_epoch_seconds}`. The API normalizes `start_at` to UTC and drops microseconds, and that same value is used for the key, the insert and the response.
+- `active_slot` is `start_at` for `SCHEDULED` and `COMPLETED` rows and `NULL` otherwise. `UNIQUE (professional_id, active_slot)` makes a second active booking in the same slot fail with MySQL error 1062.
+- `CANCELLED` and `NO_SHOW` rows do not occupy a slot, so any number of them can exist for the same time.
+
+### Locking order
+
+1. **Redis slot lock.** Acquired with `SET ... NX EX 8` and a per-request UUID token. It is released by a Lua script that deletes the key only when the token matches, so a slow request cannot release a lock that another request now holds. If the lock is already held, the request returns `409` immediately.
+2. **Transaction.** Opened after the Redis lock is acquired.
+3. **Professional rows.** Locked with `SELECT ... FOR UPDATE` in ascending `id` order. Reschedules that move between two professionals lock both rows in that order.
+4. **Appointment and waitlist rows.** Locked with `FOR UPDATE` where the operation changes them. Status is checked again after the lock.
+5. **COMMIT, then release.** The Redis lock is released after the commit, and the availability cache is invalidated.
+
+A reschedule locks the origin and the destination slot in a fixed order. If the second lock fails, the first one is released before the response is sent.
+
+### Lock wait timeout
+
+Each database connection sets `innodb_lock_wait_timeout = 2` seconds when it is opened. This applies to the API engine and to the worker engines. MySQL's default of 50 seconds would be longer than the Redis lock TTL and the cache polling timeout. A lock wait that times out returns `409` (error 1205). The statistics and report engines are read-only and do not set this value.
+
+### Error translation
+
+MySQL errors 1062 (duplicate entry), 1205 (lock wait timeout) and 1213 (deadlock) are translated into `409 Conflict` with the message `This time slot is currently unavailable due to a concurrent update. Please try again.`. The route layer never returns these as `500`.
+
+### Outbox and sweeper
+
+Events such as "slot released" are written in the same transaction as the change that produced them, so an event exists only if the change was committed.
+
+- **Statuses:** `PENDING`, `PROCESSING`, `PROCESSED`, `FAILED`.
+- **Delivery:** the `process_outbox_event` task runs on the `outbox` queue with Celery's automatic retries turned off. A worker claims an event with a conditional `UPDATE`, which also increments `retry_count`. Only one worker can claim a given attempt.
+- **Retries:** a failed attempt returns the event to `PENDING` with a backoff of 10, 30, 90 and then 270 seconds. After the fifth attempt the event becomes `FAILED` and a structured log entry is written.
+- **Sweeper:** runs every 30 seconds. It dispatches `PENDING` events whose `next_attempt_at` is at least 25 seconds in the past, and it pushes `next_attempt_at` forward by 60 seconds when it dispatches one, so the same event is not queued again on every cycle. It also returns `PROCESSING` events that have not changed for more than 120 seconds to `PENDING`, without incrementing `retry_count`.
+- **Idempotency:** handlers reread the current state before acting, so running the same event twice has no extra effect.
+
+The retry limit and the backoff values are constants in `outbox_service.py` (`OUTBOX_MAX_RETRIES`, `OUTBOX_BACKOFF_SECONDS`). They are not environment variables. The worker must consume the `outbox` queue (`-Q waitlist,outbox`).
+
+### Timing constants
+
+| Constant | Value | Purpose |
+|---|---|---|
+| Slot lock TTL | 8 seconds | Expiry of a slot lock if its holder dies |
+| `innodb_lock_wait_timeout` | 2 seconds | Maximum wait for a row lock |
+| Availability cache TTL | 5 seconds | Safety net behind explicit invalidation |
+| Cache mutex TTL | 30 seconds | Expiry of a repopulation lock |
+| Cache polling timeout | 25 seconds | How long a waiting request polls before returning `503` |
+| `Retry-After` on cache `503` | 45 seconds | Value sent with the `503` response |
+
+Batch recurrence is not part of this release. Its building block, `create_slot_atomically`, is in place and reused by the single-appointment route.
 
 ---
 
@@ -862,7 +943,8 @@ Examples of responsibilities:
 - **`appointment_service`** — Acquires a Redis distributed lock before checking availability, preventing race conditions when two requests target the same slot simultaneously.
 - **`audit_service`** — Records every state mutation to `audit_logs`, including actor identity, old and new values, and the requesting IP address.
 - **`permission_service`** — Provides reusable helpers (`is_root`, `is_owner`) consumed by routes to enforce RBAC.
-- **`cache_service`** — Redis utility layer. Provides distributed advisory locks (`acquire_lock` / `release_lock`) via `SET NX EX`, a `@cached(ttl)` decorator for GET route caching, manual `get_cached` / `set_cached` / `delete_cached` helpers, and a batch `invalidate_pattern` function. Includes a custom JSON serializer that handles `datetime`, `Decimal`, pandas `DataFrame` and `Series` objects.
+- **`cache_service`** — Redis caching layer. Provides a `@cached(ttl)` decorator with stampede mutex protection (`lock:cache:*`), 25-second polling (`503 Retry-After: 45` on timeout), manual `get_cached` / `set_cached` / `delete_cached` helpers, `invalidate_pattern`, and `invalidate_availability_cache()` for post-commit storefront invalidation. Includes a custom JSON serializer that handles `datetime`, `Decimal`, pandas `DataFrame` and `Series` objects.
+- **`slot_lock`** — Token-owned distributed Redis slot locks (`acquire` / `release`) using `SET NX EX 8` with per-request UUID tokens and atomic Lua-script deletion to prevent cross-request lock release.
 - **`waitlist_rules`** — Pure functions (no database access) that decide queue outcomes: next eligible entry, expiration and decline results, slot state, entry validation, and offer confirmation. They are tested without a database.
 - **`waitlist_service`** — Runs the waitlist transactions: joining, removing, offering, opening, declining, confirming, expiring, and cancelling entries for a schedule window. Each transaction locks the professional row first.
 
@@ -1029,19 +1111,16 @@ Multi-tier caching strategy with smart invalidation to reduce database load whil
 | Procedures, Org Settings | 30 minutes | Stable configuration |
 
 **Cache key patterns**:
-- `org:{org_id}:appointments:*`
-- `org:{org_id}:professionals:*`
-- `org:{org_id}:availability:prof:{prof_id}:*`
-- `org:{org_id}:customers:{cust_id}:*`
+- `cache:booking_availability:*` (storefront availability, `GET /v1/availability`)
+- `cache:list_appointments:*` (appointment listings)
+- `cache:{function_name}:*` for the other cached routes, each with its own TTL
+- `lock:cache:{cache_key}` (repopulation mutex, kept apart from `cache:*` so invalidation does not remove it)
 
-**Invalidation matrix** (automatic on mutations):
+**Invalidation** (automatic, after the database COMMIT): every write that changes availability calls `invalidate_availability_cache()`, which removes `cache:booking_availability:*` and `cache:list_appointments:*`. This covers appointment creation, rescheduling and cancellation; waitlist offers, declines, expirations and confirmations; blackout approval and edits; working hours; buffer time; professional status; and procedure changes.
 
-| Resource | Invalidates |
-|----------|-------------|
-| Procedure | `org:{id}:procedures:*`, `org:{id}:availability:*` |
-| Professional | `org:{id}:professionals:*`, `org:{id}:availability:prof:{prof_id}:*` |
-| Appointment | `org:{id}:availability:prof:{prof_id}:*`, `org:{id}:appointments:customer:{cust_id}:*` |
-| Working Hours / Blackouts | `org:{id}:availability:prof:{prof_id}:*` |
+The 5-second TTL of the availability cache is a safety net. A read that started before a commit can store older data after the invalidation, and that data expires within 5 seconds. Final availability checks inside a booking never read the cache.
+
+When a cached value is being repopulated, other requests for the same key wait on the mutex and poll for up to 25 seconds. If the value is still missing, they receive `503` with `Retry-After: 45`.
 
 **Cache configuration** (`.env`):
 
@@ -1388,7 +1467,7 @@ This project implements **soft-delete-only** architecture for data retention, pr
 
 **Rationale**:
 - Single-server personal project; Redlock complexity not justified
-- 60-second lock timeout balances safety and user experience
+- 8-second lock timeout with per-request UUID tokens and Lua script release
 - Lock key includes professional ID + timestamp → granular per-slot
 
 **Trade-off**: Not production-ready for multi-server deployments; upgrade to Redlock or database-level locks if scaling to HA

@@ -1,10 +1,10 @@
 """
-Integration tests for Phase 13 (Cache Invalidation, Uncached Final Check, and Mutex Polling):
-- 13.1: Writes affecting availability invalidate `cache:booking_availability:*` after COMMIT
+Integration tests for cache invalidation, uncached availability checks, and mutex polling:
+- Writes affecting availability invalidate `cache:booking_availability:*` after COMMIT
   (booking, cancellation, waitlist decline, blackout approval, working hours, buffer, procedure duration).
-- 13.2: Stale availability cache showing a slot as free is ignored by `create_appointment` (returns 409);
+- Stale availability cache showing a slot as free is ignored by `create_appointment` (returns 409);
   domain rule errors (non-operating weekday, cross-org professional/procedure) return 422.
-- 13.3: Cache repopulation mutex (`lock:cache:...`) polls up to 25s and returns HTTP 503
+- Cache repopulation mutex (`lock:cache:...`) polls up to 25s and returns HTTP 503
   with `Retry-After: 45` on timeout.
 """
 
@@ -39,7 +39,7 @@ def _delete_keys_by_pattern(pattern: str) -> None:
 @pytest.mark.asyncio
 async def test_storefront_availability_cache_invalidated_after_writes(client):
     """
-    Criterion 13.1: Reading GET /v1/availability populates `cache:booking_availability:*`.
+    Reading GET /v1/availability populates `cache:booking_availability:*`.
     Subsequent writes (booking, cancellation, working hours, buffer, procedure duration)
     invalidate the cache immediately so the next GET reflects the updated slots.
     """
@@ -122,7 +122,7 @@ async def test_storefront_availability_cache_invalidated_after_writes(client):
 @pytest.mark.asyncio
 async def test_creation_ignores_stale_availability_cache_and_separates_409_vs_422(client):
     """
-    Criterion 13.2:
+    Verifies that appointment creation:
     - Even if `cache:booking_availability:*` is poisoned with stale free slots while the slot
       is booked in DB, `create_appointment` reads DB directly and rejects with 409.
     - Domain validation errors (cross-org professional, non-operating weekday) return 422.
@@ -206,7 +206,7 @@ async def test_creation_ignores_stale_availability_cache_and_separates_409_vs_42
 @pytest.mark.asyncio
 async def test_cache_repopulation_mutex_timeout_returns_503_with_retry_after(client):
     """
-    Criterion 13.3:
+    Verifies that concurrent readers:
     - Holding `lock:cache:...` while cache is empty causes concurrent readers to poll
       and return HTTP 503 with `Retry-After: 45` upon timeout.
     - Also verifies `invalidate_availability_cache()` does NOT delete `lock:cache:*` mutex keys.

@@ -282,7 +282,7 @@ async def update_appointment(request: Request, id: int, appointment: Appointment
     except InvalidAppointmentTransitionError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=422, detail=str(e))
 
     # Return 422 when no fields were changed
     if updated_appointment is None:

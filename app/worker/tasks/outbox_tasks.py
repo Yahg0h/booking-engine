@@ -38,9 +38,13 @@ async def _run_sweeper() -> dict[str, int]:
 )
 def process_outbox_event(event_id: int) -> dict[str, Any]:
     """
-    Step 10.2: Managed-retry outbox worker task (`max_retries=0`, no `autoretry_for`).
-    When a transient error occurs (`RETRY_SCHEDULED`), explicitly schedules a delayed
-    task using the DB-computed backoff countdown.
+    Processes a single outbox event using DB-managed retries (`max_retries=0`).
+
+    Args:
+        event_id: The ID of the outbox event to process
+
+    Returns:
+        dict[str, Any]: Execution result dictionary from `process_single_outbox_event`
     """
     result = asyncio.run(_run_process_event(event_id))
     if result.get("status") == "RETRY_SCHEDULED":
@@ -53,6 +57,9 @@ def process_outbox_event(event_id: int) -> dict[str, Any]:
 @celery_app.task(name="app.worker.tasks.outbox_tasks.sweep_outbox_events_task")
 def sweep_outbox_events_task() -> dict[str, int]:
     """
-    Steps 11.1 & 11.2: Periodic sweeper task executed every 30s by Celery Beat.
+    Periodic Celery Beat task (every 30s) that recovers crashed and undispatched outbox events.
+
+    Returns:
+        dict[str, int]: Summary counts of rescued and dispatched events
     """
     return asyncio.run(_run_sweeper())

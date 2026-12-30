@@ -24,7 +24,7 @@ from tests.conftest import (
 
 @pytest.mark.asyncio
 async def test_main_engine_sets_innodb_lock_wait_timeout_to_2():
-    """Criterion 4.1: New physical connections from the main engine have timeout = 2."""
+    """Verifies that new physical connections from the main engine have a timeout of 2."""
     async with engine.connect() as conn:
         result = await conn.execute(text("SELECT @@SESSION.innodb_lock_wait_timeout"))
         timeout_val = result.scalar()
@@ -33,7 +33,7 @@ async def test_main_engine_sets_innodb_lock_wait_timeout_to_2():
 
 @pytest.mark.asyncio
 async def test_worker_engine_sets_innodb_lock_wait_timeout_to_2():
-    """Criterion 4.2: Worker engines using NullPool + register_lock_wait_timeout have timeout = 2."""
+    """Verifies that worker engines using NullPool and register_lock_wait_timeout use a timeout of 2."""
     worker_engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     register_lock_wait_timeout(worker_engine)
     try:
@@ -48,7 +48,7 @@ async def test_worker_engine_sets_innodb_lock_wait_timeout_to_2():
 @pytest.mark.asyncio
 async def test_concurrent_for_update_fails_with_1205_around_2_seconds(client):
     """
-    Criterion 4.3: When connection A holds FOR UPDATE on a professional row,
+    When connection A holds FOR UPDATE on a professional row,
     connection B attempting FOR UPDATE fails with MySQL error 1205 in ~2s (not 50s).
     """
     root = await api_register_root(client)

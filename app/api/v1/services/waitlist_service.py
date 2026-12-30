@@ -1032,7 +1032,7 @@ async def expire_overdue_offers(
 
                     processed_count += 1
 
-                    # Chain offer to the next eligible customer in the same transaction (Item 7.2)
+                    # Offer the slot to the next eligible customer in the same transaction.
                     next_offered = await offer_next_eligible_for_slot(
                         org_id=org_id,
                         professional_id=professional_id,

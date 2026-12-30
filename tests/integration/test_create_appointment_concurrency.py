@@ -1,7 +1,7 @@
 """
-Integration tests for Phase 7:
-- Criterion 7.2: Active waitlist offer or queue on the slot blocks direct booking with 409.
-- Criterion 7.3: Concurrent creation race via `asyncio.gather` yields one 201 and one 409,
+Integration tests for appointment creation concurrency:
+- An active waitlist offer or queue on a slot blocks direct booking with 409.
+- Concurrent creation via `asyncio.gather` yields one 201 and one 409,
   leaving exactly one SCHEDULED row in the database.
 """
 

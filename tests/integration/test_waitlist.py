@@ -3390,7 +3390,7 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
 
     id_a, id_b, id_c = entry_ids
 
-    # Step 1: Cancel initial appointment -> A gets OFFERED
+    # Cancel the initial appointment so A receives an offer.
     cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
     assert cancel_resp.status_code == 200
 
@@ -3402,7 +3402,7 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
         statuses_step1 = {r["id"]: r["status"] for r in st_q.mappings().all()}
     assert statuses_step1 == {id_a: "OFFERED", id_b: "IN_QUEUE", id_c: "IN_QUEUE"}
 
-    # Step 2: Force A to expire at an isolated historical timestamp (2015-06-10)
+    # Set A's expiration to an isolated historical timestamp (2015-06-10)
     # so expire_overdue_offers never picks up rows from other tests regardless of real clock
     exp_now = datetime(2015, 6, 10, 10, 0, 0)
     async with db_module.engine.begin() as conn:
@@ -3418,7 +3418,7 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
     assert exp_summary["processed"] == 1
     assert exp_summary["offers_sent"] == 1
 
-    # Advance B's newly created offer expiration to current real UTC+15m so Step 3 confirm succeeds
+    # Advance B's new offer expiration to current real UTC+15m so confirmation succeeds.
     future_exp = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=15)
     async with db_module.engine.begin() as conn:
         await conn.execute(
@@ -3437,7 +3437,7 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
     assert rows_step2[id_b]["status"] == "OFFERED"
     assert rows_step2[id_c]["status"] == "IN_QUEUE"
 
-    # Step 3: Confirm B -> B becomes CONFIRMED, A and C become CLOSED (SLOT_BOOKED)
+    # Confirm B; B becomes CONFIRMED and A and C become CLOSED (SLOT_BOOKED).
     confirm_resp = await client.post(
         f"/v1/waitlist/{id_b}/confirm",
         json={"procedure_id": seeded_a["procedure_id"]},

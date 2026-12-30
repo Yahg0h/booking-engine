@@ -1,5 +1,6 @@
 """
-Token-owned distributed Redis locks for appointment slots.
+Token-owned Redis distributed locks per appointment time slot.
+Uses atomic SET NX EX acquisition and Lua ownership verification on release.
 """
 
 from datetime import datetime, timezone
@@ -24,10 +25,14 @@ _release_script = redis_client.register_script(_RELEASE_LOCK_LUA)
 
 def slot_lock_key(professional_id: int, start_at: datetime) -> str:
     """
-    Generates the standardized lock key: lock:slot:{professional_id}:{epoch}.
+    Builds the canonical Redis lock key for a professional's time slot.
 
-    - Naive datetimes (tzinfo is None) are explicitly treated as UTC.
-    - Timezone-aware datetimes are converted to UTC before computing the Unix epoch.
+    Args:
+        professional_id: The ID of the professional
+        start_at: The appointment start datetime (normalized to UTC)
+
+    Returns:
+        str: Formatted lock key `lock:slot:{professional_id}:{utc_epoch_seconds}`
     """
     if start_at.tzinfo is None:
         normalized_utc = start_at.replace(tzinfo=timezone.utc)
@@ -44,9 +49,15 @@ def acquire(
     client: redis.Redis | None = None,
 ) -> str | None:
     """
-    Atomically acquires a lock with SET NX EX using a unique UUID token.
+    Attempts to acquire an exclusive Redis lock with a unique UUID owner token.
 
-    Returns the owner token string if acquired, or None if the lock is already held.
+    Args:
+        key: The Redis key to lock
+        ttl: Lock expiration time in seconds (default: 8)
+        client: Optional Redis client override (defaults to `redis_client`)
+
+    Returns:
+        str | None: The generated UUID owner token if acquired, or None if already held
     """
     target_client = client or redis_client
     token = str(uuid4())
@@ -60,9 +71,15 @@ def release(
     client: redis.Redis | None = None,
 ) -> bool:
     """
-    Atomically releases the lock via Lua script only if its stored value matches `token`.
+    Atomically releases a Redis lock only if the stored value matches `token`.
 
-    Returns True if the key was deleted, False if it was already expired or owned by another caller.
+    Args:
+        key: The Redis lock key to release
+        token: The UUID owner token returned by `acquire`
+        client: Optional Redis client override (defaults to `redis_client`)
+
+    Returns:
+        bool: True if the key was deleted by this owner, False if expired or owned by another caller
     """
     if client is not None:
         script = client.register_script(_RELEASE_LOCK_LUA)

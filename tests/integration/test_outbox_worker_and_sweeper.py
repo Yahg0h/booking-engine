@@ -1,13 +1,13 @@
 """
-Integration tests for Phases 10 & 11 (Transactional Outbox, Worker, and Sweeper):
-- 10.1: Event inserted in same tx as cancellation/reschedule; rolled back if tx fails.
-- 10.2: `process_outbox_event` has max_retries=0 and no autoretry_for.
-- 10.3: Concurrent workers racing to claim the same event -> only one executes.
-- 10.4: Consecutive failures increment retry_count up to 5 and transition to FAILED.
-- 10.5: Successful processing sets status=PROCESSED and populates processed_at.
-- 10.6: Idempotent handler checks `notified_at` so running twice sends notice only once.
-- 10.7: Post-commit calls `process_outbox_event.delay(event_id)`; lost delay is recovered by sweeper.
-- 11.1 & 11.2: Sweeper rescues stuck PROCESSING (>120s) without incrementing retry_count
+Integration tests for Transactional Outbox, Worker, and Sweeper:
+- Event inserted in same tx as cancellation/reschedule; rolled back if tx fails.
+- `process_outbox_event` has max_retries=0 and no autoretry_for.
+- Concurrent workers racing to claim the same event -> only one executes.
+- Consecutive failures increment retry_count up to 5 and transition to FAILED.
+- Successful processing sets status=PROCESSED and populates processed_at.
+- Idempotent handler checks `notified_at` so running twice sends notice only once.
+- Post-commit calls `process_outbox_event.delay(event_id)`; lost delay is recovered by sweeper.
+- Sweeper rescues stuck PROCESSING (>120s) without incrementing retry_count
   and dispatches stale PENDING (>25s).
 """
 
@@ -42,7 +42,7 @@ from tests.integration.helpers import (
 
 
 def test_process_outbox_event_task_has_zero_celery_autoretry():
-    """Criterion 10.2: Celery task disables automatic retries so DB retry_count governs."""
+    """Verifies that database retry_count governs retries instead of Celery automatic retries."""
     assert process_outbox_event.max_retries == 0
     assert not getattr(process_outbox_event, "autoretry_for", ())
 
@@ -50,7 +50,6 @@ def test_process_outbox_event_task_has_zero_celery_autoretry():
 @pytest.mark.asyncio
 async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_handler(client):
     """
-    Criteria 10.1, 10.5, 10.6, 10.7:
     - Cancelling an appointment inserts an outbox_events row and calls `.delay(event_id)` post-COMMIT.
     - Processing marks PROCESSED with processed_at and sets waitlist `notified_at`.
     - Re-running the handler on the same event is idempotent and preserves `notified_at`.
@@ -146,7 +145,7 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
     assert len(dispatched_ids) == 1
     event_id = dispatched_ids[0]
 
-    # Run worker processing (Step 10.5)
+    # Process the event through the worker.
     res_1 = await process_single_outbox_event(event_id, db_engine=db_module.engine)
     assert res_1["status"] == "PROCESSED"
     assert res_1["retry_count"] == 1
@@ -170,7 +169,7 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
     assert wl_row_1["notified_at"] is not None
     first_notified_at = wl_row_1["notified_at"]
 
-    # Step 10.6: Re-running on already PROCESSED event skips cleanly & preserves notified_at
+    # Reprocessing an already PROCESSED event skips cleanly and preserves notified_at.
     res_2 = await process_single_outbox_event(event_id, db_engine=db_module.engine)
     assert res_2["status"] == "SKIPPED"
 
@@ -187,7 +186,6 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
 @pytest.mark.asyncio
 async def test_atomic_claim_and_max_retries_transition_to_failed(client):
     """
-    Criteria 10.3 & 10.4:
     - Two concurrent workers claiming the same PENDING event: only one executes, other gets SKIPPED.
     - Five consecutive failures increment retry_count to 5 and permanently mark FAILED.
     """
@@ -206,7 +204,7 @@ async def test_atomic_claim_and_max_retries_transition_to_failed(client):
         execution_count += 1
         await asyncio.sleep(0.1)
 
-    # Criterion 10.3: Concurrent race on same event
+    # Only one concurrent worker claims and executes the event.
     r1, r2 = await asyncio.gather(
         process_single_outbox_event(event_id, db_engine=db_module.engine, handler_override=slow_success_handler),
         process_single_outbox_event(event_id, db_engine=db_module.engine, handler_override=slow_success_handler),
@@ -215,7 +213,7 @@ async def test_atomic_claim_and_max_retries_transition_to_failed(client):
     assert statuses == ["PROCESSED", "SKIPPED"]
     assert execution_count == 1
 
-    # Criterion 10.4: 5 consecutive failures -> FAILED on 5th attempt
+    # Five consecutive failures transition the event to FAILED on the fifth attempt.
     async with db_module.engine.begin() as conn:
         fail_event_id = await insert_outbox_event(
             conn,
@@ -279,7 +277,6 @@ async def test_atomic_claim_and_max_retries_transition_to_failed(client):
 @pytest.mark.asyncio
 async def test_sweeper_recovers_crashed_processing_and_lost_pending_events(client):
     """
-    Criteria 10.7, 11.1 & 11.2:
     - Stuck PROCESSING (>120s) is returned to PENDING WITHOUT incrementing retry_count.
     - Stale PENDING (>25s, e.g. lost .delay()) is dispatched by sweeper.
     """
