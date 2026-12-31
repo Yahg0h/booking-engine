@@ -177,8 +177,8 @@ async def test_unordered_cross_professional_locks_control_triggers_deadlock_or_t
             for res in results
             if isinstance(res, OperationalError) and getattr(res.orig, "args", ())
         ]
-        assert any(code in (1213, 1205) for code in error_codes), (
-            f"Expected deadlock (1213) or timeout (1205) in unordered control test, got: {results}"
+        assert 1213 in error_codes, (
+            f"Expected InnoDB deadlock error 1213 in unordered control test, got: {results}"
         )
     finally:
         await engine_1.dispose()
