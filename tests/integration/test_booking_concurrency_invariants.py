@@ -39,6 +39,7 @@ from tests.conftest import (
     api_register_root,
 )
 from tests.integration.helpers import (
+    search_appointment_as_dict,
     search_procedure_as_dict,
     search_professional_as_dict,
     setup_appointment_prerequisites,
@@ -350,3 +351,256 @@ async def test_outbox_event_failing_5_times_becomes_failed_with_expected_backoff
 
     assert row["status"] == "FAILED"
     assert int(row["retry_count"]) == 5
+
+@pytest.mark.asyncio
+async def test_completed_appointment_keeps_slot_and_blocks_rebooking(client):
+    """
+    Verifies the full API lifecycle of a COMPLETED appointment:
+    - PATCH /v1/appointments/{id} with status='COMPLETED' returns 200, keeps `active_slot`
+      populated, and updates the customer's `last_appointment_at`.
+    - Subsequent POST /v1/appointments on the same slot returns 409 Conflict.
+    - Attempting to reopen COMPLETED -> SCHEDULED returns 409 ('Cannot reopen a COMPLETED appointment.').
+    - Attempting a redundant COMPLETED -> COMPLETED transition returns 409.
+    """
+
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    setup = await setup_appointment_prerequisites(client, root_headers)
+
+    slot_start = (
+        datetime.now(timezone.utc)
+        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
+        + timedelta(days=45)
+    )
+
+    with (
+        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
+        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
+        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+    ):
+        # Create SCHEDULED appointment via POST
+        create_resp = await client.post(
+            "/v1/appointments",
+            json={
+                "organization_id": setup["org_id"],
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "start_at": slot_start.isoformat(),
+                "status": "SCHEDULED",
+            },
+            headers=setup["owner_headers"],
+        )
+        assert create_resp.status_code == 201, create_resp.text
+
+        async with db_module.engine.connect() as conn:
+            appt_id = int(
+                (
+                    await conn.execute(
+                        text(
+                            """
+                            SELECT id FROM appointments
+                            WHERE organization_id = :org_id AND professional_id = :prof_id AND start_at = :slot
+                            ORDER BY id DESC LIMIT 1
+                            """
+                        ),
+                        {"org_id": setup["org_id"], "prof_id": setup["prof_id"], "slot": slot_start},
+                    )
+                ).scalar()
+            )
+            cust_before = (
+                await conn.execute(
+                    text("SELECT last_appointment_at FROM customers WHERE id = :id"),
+                    {"id": setup["cust_id"]},
+                )
+            ).scalar()
+
+        # Complete appointment via PATCH
+        patch_completed = await client.patch(
+            f"/v1/appointments/{appt_id}",
+            json={
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "status": "COMPLETED",
+            },
+            headers=setup["owner_headers"],
+        )
+        assert patch_completed.status_code == 200, patch_completed.text
+
+        async with db_module.engine.connect() as conn:
+            appt_row = (
+                await conn.execute(
+                    text("SELECT status, active_slot FROM appointments WHERE id = :id"),
+                    {"id": appt_id},
+                )
+            ).mappings().one()
+            cust_after = (
+                await conn.execute(
+                    text("SELECT last_appointment_at FROM customers WHERE id = :id"),
+                    {"id": setup["cust_id"]},
+                )
+            ).scalar()
+
+        assert appt_row["status"] == "COMPLETED"
+        assert appt_row["active_slot"] == slot_start
+        assert cust_after is not None
+        assert cust_after != cust_before
+
+        # 4a: New POST on the exact same slot must hit uq_prof_active_slot (1062 -> 409)
+        mock_avail = AsyncMock(return_value=[slot_start])
+        with patch(
+            "app.api.v1.services.availability_service.availability_service",
+            new=mock_avail,
+        ):
+            rebook_resp = await client.post(
+                "/v1/appointments",
+                json={
+                    "organization_id": setup["org_id"],
+                    "customer_id": setup["cust_id"],
+                    "professional_id": setup["prof_id"],
+                    "procedure_id": setup["proc_id"],
+                    "start_at": slot_start.isoformat(),
+                    "status": "SCHEDULED",
+                },
+                headers=setup["owner_headers"],
+            )
+        mock_avail.assert_awaited_once()
+        assert rebook_resp.status_code == 409
+        assert rebook_resp.json()["detail"] == DB_CONFLICT_DETAIL
+
+        # 4b: PATCH back to SCHEDULED must return 409 with specific message
+        reopen_resp = await client.patch(
+            f"/v1/appointments/{appt_id}",
+            json={
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "status": "SCHEDULED",
+            },
+            headers=setup["owner_headers"],
+        )
+        assert reopen_resp.status_code == 409
+        assert reopen_resp.json()["detail"] == "Cannot reopen a COMPLETED appointment."
+
+        # 4c: Redundant PATCH COMPLETED -> COMPLETED must return 409
+        repeat_completed_resp = await client.patch(
+            f"/v1/appointments/{appt_id}",
+            json={
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "status": "COMPLETED",
+            },
+            headers=setup["owner_headers"],
+        )
+        assert repeat_completed_resp.status_code == 409
+        assert repeat_completed_resp.json()["detail"] == (
+            "Cannot mark appointment as COMPLETED from status 'COMPLETED'."
+        )
+
+    # Confirm DB state remains unchanged as COMPLETED with active_slot intact
+    async with db_module.engine.connect() as conn:
+        final_row = (
+            await conn.execute(
+                text("SELECT status, active_slot FROM appointments WHERE id = :id"),
+                {"id": appt_id},
+            )
+        ).mappings().one()
+        slot_count = (
+            await conn.execute(
+                text(
+                    """
+                    SELECT COUNT(*) FROM appointments
+                    WHERE professional_id = :prof_id AND active_slot = :slot
+                    """
+                ),
+                {"prof_id": setup["prof_id"], "slot": slot_start},
+            )
+        ).scalar()
+
+    assert final_row["status"] == "COMPLETED"
+    assert final_row["active_slot"] == slot_start
+    assert slot_count == 1
+
+@pytest.mark.asyncio
+async def test_cancelled_appointment_cannot_transition_to_completed(client):
+    """
+    Verifies that once an appointment is cancelled via DELETE, attempting to mark it
+    as COMPLETED via PATCH returns 409 Conflict without altering the database.
+    """
+
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    setup = await setup_appointment_prerequisites(client, root_headers)
+
+    slot_start = (
+        datetime.now(timezone.utc)
+        .replace(hour=14, minute=0, second=0, microsecond=0, tzinfo=None)
+        + timedelta(days=46)
+    )
+
+    with (
+        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
+        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
+        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+    ):
+        create_resp = await client.post(
+            "/v1/appointments",
+            json={
+                "organization_id": setup["org_id"],
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "start_at": slot_start.isoformat(),
+                "status": "SCHEDULED",
+            },
+            headers=setup["owner_headers"],
+        )
+        assert create_resp.status_code == 201
+
+        async with db_module.engine.connect() as conn:
+            appt_id = int(
+                (
+                    await conn.execute(
+                        text(
+                            """
+                            SELECT id FROM appointments
+                            WHERE organization_id = :org_id AND professional_id = :prof_id AND start_at = :slot
+                            ORDER BY id DESC LIMIT 1
+                            """
+                        ),
+                        {"org_id": setup["org_id"], "prof_id": setup["prof_id"], "slot": slot_start},
+                    )
+                ).scalar()
+            )
+
+        del_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=setup["owner_headers"])
+        assert del_resp.status_code == 200
+
+        patch_resp = await client.patch(
+            f"/v1/appointments/{appt_id}",
+            json={
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "status": "COMPLETED",
+            },
+            headers=setup["owner_headers"],
+        )
+
+    assert patch_resp.status_code == 409
+    assert patch_resp.json()["detail"] == (
+        "Cannot mark appointment as COMPLETED from status 'CANCELLED'."
+    )
+
+    async with db_module.engine.connect() as conn:
+        final_row = (
+            await conn.execute(
+                text("SELECT status, active_slot FROM appointments WHERE id = :id"),
+                {"id": appt_id},
+            )
+        ).mappings().one()
+
+    assert final_row["status"] == "CANCELLED"
+    assert final_row["active_slot"] is None
