@@ -2225,6 +2225,138 @@ async def test_concurrent_confirm_and_expiration_only_one_wins_consistently(clie
         assert appt_count == 0
 
 @pytest.mark.asyncio
+async def test_concurrent_decline_and_expiration_only_one_wins_consistently(client):
+    """
+    Racing `decline_waitlist_offer` against conditional expiration at the exact deadline
+    (`expires_at == now`) must let only one win:
+    - Exactly one operation mutates the entry (`attempts` ends at 1, never 2).
+    - With `waitlist_max_attempts = 1`, the entry transitions to `CANCELLED` with
+      `exit_reason = 'MAX_ATTEMPTS_REACHED'`.
+    - If expiration wins first, `decline_waitlist_offer` raises `WaitlistRuleError`
+      (`ENTRY_NOT_OFFERED`) without altering the row.
+    """
+    from app.api.v1.services.professional_locks import lock_professionals
+
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    data = await setup_org_with_owner(client, root_headers)
+    org_id = data["org"]["id"]
+
+    # Set max_attempts = 1 so a single viewed decline/expiration closes the entry cleanly
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                UPDATE organization_settings
+                SET waitlist_max_attempts = 1
+                WHERE organization_id = :org_id
+                """
+            ),
+            {"org_id": org_id},
+        )
+
+    seeded = await _seed_waitlist_fixtures(org_id)
+    now = datetime(2015, 8, 20, 10, 0, 0)
+    slot_naive = datetime(2027, 4, 10, 14, 0, 0)
+
+    # Seed an OFFERED entry whose expires_at equals `now` (exact boundary)
+    async with db_module.engine.begin() as conn:
+        await conn.execute(
+            text(
+                """
+                INSERT INTO waitlist_entries (
+                    org_id, professional_id, start_at, customer_id, status,
+                    joined_at, expires_at, viewed_at, attempts, unseen_expirations
+                )
+                VALUES (
+                    :org_id, :prof_id, :slot, :cust_id, 'OFFERED',
+                    :joined, :expires_at, :viewed_at, 0, 0
+                )
+                """
+            ),
+            {
+                "org_id": org_id,
+                "prof_id": seeded["professional_id"],
+                "slot": slot_naive,
+                "cust_id": seeded["customer_id"],
+                "joined": now - timedelta(hours=1),
+                "expires_at": now,
+                "viewed_at": now - timedelta(minutes=2),
+            },
+        )
+        entry_id = int(
+            (
+                await conn.execute(
+                    text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+                    {"org_id": org_id},
+                )
+            ).scalar()
+        )
+
+    async def attempt_decline():
+        return await waitlist_service.decline_waitlist_offer(
+            entry_id=entry_id,
+            org_id=org_id,
+            now=now,
+        )
+
+    async def attempt_expiration() -> int:
+        async with db_module.engine.begin() as conn:
+            await lock_professionals(conn, [seeded["professional_id"]])
+            res = await conn.execute(
+                text(
+                    """
+                    UPDATE waitlist_entries
+                    SET status = 'CANCELLED',
+                        attempts = attempts + 1,
+                        exit_reason = 'MAX_ATTEMPTS_REACHED',
+                        expires_at = NULL
+                    WHERE id = :id
+                      AND status = 'OFFERED'
+                      AND expires_at <= :now
+                    """
+                ),
+                {"id": entry_id, "now": now},
+            )
+            return int(res.rowcount or 0)
+
+    decline_outcome, expiration_rowcount = await asyncio.gather(
+        attempt_decline(),
+        attempt_expiration(),
+        return_exceptions=True,
+    )
+
+    assert not isinstance(expiration_rowcount, Exception), f"Unexpected expiration error: {expiration_rowcount}"
+
+    if isinstance(decline_outcome, waitlist_service.WaitlistRuleError):
+        # Expiration won first; decline must be rejected with ENTRY_NOT_OFFERED
+        assert decline_outcome.code == "ENTRY_NOT_OFFERED"
+        assert expiration_rowcount == 1
+    else:
+        # Decline won first; expiration conditional UPDATE must affect 0 rows
+        assert not isinstance(decline_outcome, Exception), f"Unexpected decline error: {decline_outcome}"
+        assert expiration_rowcount == 0
+
+    # Verify final DB state: attempts == 1 (never 2), status == CANCELLED, exit_reason == MAX_ATTEMPTS_REACHED
+    async with db_module.engine.connect() as conn:
+        final_row = (
+            await conn.execute(
+                text(
+                    """
+                    SELECT status, attempts, exit_reason
+                    FROM waitlist_entries
+                    WHERE id = :id
+                    """
+                ),
+                {"id": entry_id},
+            )
+        ).mappings().one()
+
+    assert final_row["status"] == "CANCELLED"
+    assert int(final_row["attempts"]) == 1
+    assert final_row["exit_reason"] == "MAX_ATTEMPTS_REACHED"
+
+@pytest.mark.asyncio
 async def test_expire_overdue_offers_handles_viewed_unviewed_active_and_idempotency(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
