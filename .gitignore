@@ -17,6 +17,7 @@ env/
 .pytest_cache
 .coverage
 coverage.xml
+.ruff_cache
 
 # Environment
 .env

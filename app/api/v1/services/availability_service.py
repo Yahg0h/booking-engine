@@ -2,7 +2,7 @@
 Service logic for calculating professional availability slots.
 """
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 
 from app.api.v1.services.appointment_service import list_appointments_by_time_frame
 from app.api.v1.services.organization_service import search_organization_by_id
@@ -22,10 +22,12 @@ def _timedelta_to_time(td: timedelta) -> time:
     """Convert timedelta (from MySQL TIME column) to time object."""
     if isinstance(td, time):
         return td
-    return (datetime.min.replace(tzinfo=timezone.utc) + td).time()
+    return (datetime.min.replace(tzinfo=UTC) + td).time()
 
 
-async def availability_service(organization_id: int, professional_id: int, procedure_id: int, date: date) -> list[datetime]:
+async def availability_service(
+    organization_id: int, professional_id: int, procedure_id: int, date: date
+) -> list[datetime]:
     # Get the organization's opening and closing times
     organization = await search_organization_by_id(organization_id)
 
@@ -49,8 +51,9 @@ async def availability_service(organization_id: int, professional_id: int, proce
 
     # Check if the professional actually offers this procedure and if it is_active
     is_active = True
-    professional_procedure = await search_professional_procedure_unique(organization_id, professional_id,
-                                                                        procedure_id, is_active)
+    professional_procedure = await search_professional_procedure_unique(
+        organization_id, professional_id, procedure_id, is_active
+    )
     if not professional_procedure:
         raise ValueError("Professional doesn't offer this procedure.")
 
@@ -92,9 +95,7 @@ async def availability_service(organization_id: int, professional_id: int, proce
         dt_end = min(dt_end, organization_end)
 
     # Free intervals for booking (currently the time between the start and end time of the working hour for the day)
-    free_intervals = [
-        (dt_start, dt_end)
-    ]
+    free_intervals = [(dt_start, dt_end)]
 
     # Check if the professional has a blackout planned for that day
     pro_blackouts = await list_blackouts_by_professional(professional_id)
@@ -139,16 +140,14 @@ async def availability_service(organization_id: int, professional_id: int, proce
     day_start = datetime.combine(date, time.min)
     day_end = day_start + timedelta(days=1)
 
-    registered_appointments = await list_appointments_by_time_frame(organization_id,
-                                                                  professional_id,
-                                                                  start_at=day_start,
-                                                                  end_at=day_end)
+    registered_appointments = await list_appointments_by_time_frame(
+        organization_id, professional_id, start_at=day_start, end_at=day_end
+    )
     for appointment in registered_appointments:
         # Get the appointments start time and their end time + buffer (for setting the procedure up)
         blocked_start = appointment["start_at"]
-        blocked_end = (
-            appointment["end_at"]
-            + timedelta(minutes=professional["buffer_time_minutes"])
+        blocked_end = appointment["end_at"] + timedelta(
+            minutes=professional["buffer_time_minutes"]
         )
 
         # Create a list to store the new intervals
@@ -174,8 +173,7 @@ async def availability_service(organization_id: int, professional_id: int, proce
 
     # Get the full duration the procedure + buffer is going to take
     slot_duration = timedelta(
-        minutes=procedure["duration_minutes"]
-        + professional["buffer_time_minutes"]
+        minutes=procedure["duration_minutes"] + professional["buffer_time_minutes"]
     )
     # Intervals between possible start times must be 15 minutes
     slot_interval = timedelta(minutes=15)

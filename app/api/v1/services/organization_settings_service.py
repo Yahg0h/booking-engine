@@ -12,7 +12,7 @@ from app.database import engine
 async def create_organization_settings(org_id: int) -> bool | None:
     # Add default values to organization settings
     # Operating Weekdays (1 = Sunday ... 7 = Saturday)
-    operating_weekdays = json.dumps([1,2,3,4,5,6,7])
+    operating_weekdays = json.dumps([1, 2, 3, 4, 5, 6, 7])
     cancellation_buffer_hours = 24
 
     async with engine.begin() as conn:
@@ -20,13 +20,26 @@ async def create_organization_settings(org_id: int) -> bool | None:
         INSERT INTO organization_settings (organization_id, operating_weekdays, cancellation_buffer_hours)
         VALUES (:organization_id, :operating_weekdays, :cancellation_buffer_hours)
         """
-        await conn.execute(text(create_query), {"organization_id": org_id, "operating_weekdays": operating_weekdays, "cancellation_buffer_hours": cancellation_buffer_hours})
+        await conn.execute(
+            text(create_query),
+            {
+                "organization_id": org_id,
+                "operating_weekdays": operating_weekdays,
+                "cancellation_buffer_hours": cancellation_buffer_hours,
+            },
+        )
 
     return True
 
+
 async def get_organization_settings(org_id: int) -> dict | None:
     async with engine.connect() as conn:
-        query = await conn.execute(text("SELECT * FROM organization_settings WHERE organization_id = :organization_id"), {"organization_id": org_id})
+        query = await conn.execute(
+            text(
+                "SELECT * FROM organization_settings WHERE organization_id = :organization_id"
+            ),
+            {"organization_id": org_id},
+        )
         results = query.mappings().one_or_none()
 
     if results is None:
@@ -37,6 +50,7 @@ async def get_organization_settings(org_id: int) -> dict | None:
         settings["operating_weekdays"] = json.loads(settings["operating_weekdays"])
 
     return settings
+
 
 async def update_organization_settings(
     org_id: int,
@@ -77,7 +91,12 @@ async def update_organization_settings(
 
         await conn.execute(text(query), params)
 
-        retrieve_query = await conn.execute(text("SELECT * FROM organization_settings WHERE organization_id = :organization_id"), {"organization_id": org_id})
+        retrieve_query = await conn.execute(
+            text(
+                "SELECT * FROM organization_settings WHERE organization_id = :organization_id"
+            ),
+            {"organization_id": org_id},
+        )
         updated_org_settings = retrieve_query.mappings().one_or_none()
 
     return updated_org_settings

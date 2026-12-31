@@ -2,7 +2,7 @@
 All services related to authentication used across all Booking Engine routes.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from fastapi import HTTPException, Request
@@ -15,6 +15,7 @@ from app.config import settings
 # JWT TOKEN MANAGEMENT
 # ==========================================
 
+
 def create_jwt_token(user_id: int) -> str:
     """
     Creates a JWT token for a user session.
@@ -25,11 +26,8 @@ def create_jwt_token(user_id: int) -> str:
     Returns:
         str: A signed JWT token with expiration metadata
     """
-    expire = datetime.now(timezone.utc) + timedelta(minutes=settings.TOKEN_EXPIRATION_MINS)
-    payload = {
-        "sub": str(user_id),
-        "exp": expire
-    }
+    expire = datetime.now(UTC) + timedelta(minutes=settings.TOKEN_EXPIRATION_MINS)
+    payload = {"sub": str(user_id), "exp": expire}
     token = jwt.encode(payload, settings.JWT_SECRET, settings.ALGORITHM)
     return token
 
@@ -51,7 +49,9 @@ def decode_token(token: str, ignore_exp: bool = False) -> int:
     try:
         # If ignore_exp=True, then ignore the expiration date
         options = {"verify_exp": not ignore_exp}
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.ALGORITHM], options=options)
+        payload = jwt.decode(
+            token, settings.JWT_SECRET, algorithms=[settings.ALGORITHM], options=options
+        )
         user_id = payload.get("sub")
         # If there isn't a valid user_id in the token, return error
         if not user_id:
@@ -60,6 +60,7 @@ def decode_token(token: str, ignore_exp: bool = False) -> int:
         return int(user_id)
     except Exception as e:
         raise ValueError(f"Token decoding failed: {e!s}")
+
 
 async def verify_user_token(request: Request) -> int:
     """
@@ -83,13 +84,16 @@ async def verify_user_token(request: Request) -> int:
         if scheme.lower() != "bearer":
             raise ValueError("Invalid scheme")
     except ValueError:
-        raise HTTPException(status_code=401, detail="Unauthorized: Invalid token format.")
+        raise HTTPException(
+            status_code=401, detail="Unauthorized: Invalid token format."
+        )
 
     try:
         user_id = decode_token(token, ignore_exp=False)
         return user_id
     except ValueError:
         raise HTTPException(status_code=401, detail="Unauthorized: Invalid token.")
+
 
 async def get_current_user_optional(request: Request) -> int | None:
     """
@@ -113,6 +117,7 @@ async def get_current_user_optional(request: Request) -> int | None:
         return user_id
     except (ValueError, IndexError):
         return None
+
 
 async def authenticate_user(email: str, password: str) -> int | None:
     """

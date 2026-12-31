@@ -8,9 +8,7 @@ from redis import Redis
 
 
 async def check_idempotent_request(
-    redis_client: Redis,
-    org_id: int,
-    idempotency_key: str
+    redis_client: Redis, org_id: int, idempotency_key: str
 ) -> tuple[bool, dict | None]:
     """
     Checks whether an organization-scoped idempotency key has a cached response.
@@ -40,7 +38,7 @@ async def store_response(
     org_id: int,
     idempotency_key: str,
     status_code: int,
-    response_body: dict
+    response_body: dict,
 ) -> None:
     """
     Stores an organization-scoped response payload in Redis for five minutes.
@@ -57,14 +55,7 @@ async def store_response(
     """
     redis_key = f"idempotency:{org_id}:{idempotency_key}"
 
-    payload = {
-        "status_code": status_code,
-        "body": response_body
-    }
+    payload = {"status_code": status_code, "body": response_body}
 
     # Serialize to JSON and store for 5 mins
-    redis_client.set(
-        redis_key,
-        json.dumps(payload),
-        ex=300
-    )
+    redis_client.set(redis_key, json.dumps(payload), ex=300)

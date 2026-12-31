@@ -28,13 +28,16 @@ redis_client = redis.Redis(
 )
 
 # Default cache TTL from enviroment (in secs)
-DEFAULT_CACHE_TTL = int(settings.CACHE_DEFAULT_TTL) if hasattr(settings, "CACHE_DEFAULT_TTL") else 1800
+DEFAULT_CACHE_TTL = (
+    int(settings.CACHE_DEFAULT_TTL) if hasattr(settings, "CACHE_DEFAULT_TTL") else 1800
+)
 HIGH_FREQUENCY_TTL = 5
 
 CACHE_MUTEX_TTL_SECONDS = 30
 CACHE_POLL_TIMEOUT_SECONDS = 25.0
 CACHE_POLL_INTERVAL_SECONDS = 0.05
 CACHE_RETRY_AFTER_HEADER = "45"
+
 
 def json_serializer(obj: Any) -> Any:
     """Helper serializer for `json.dumps` to handle datetime, decimal, and pandas objects."""
@@ -52,6 +55,7 @@ def json_serializer(obj: Any) -> Any:
         return obj.tolist()
 
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
 
 # ==== CACHE FUNCTIONS ====
 def invalidate_availability_cache() -> int:
@@ -133,6 +137,7 @@ def cached(ttl: int | None = None):
 
     return decorator
 
+
 def get_cached(key: str) -> dict | None:
     """
     Retrieves a cached value from Redis.
@@ -160,6 +165,7 @@ def get_cached(key: str) -> dict | None:
             f"Value might be corrupted. Error {e!s}."
         )
         return None
+
 
 def set_cached(key: str, value: Any, ttl: int | None) -> None:
     """
@@ -190,6 +196,7 @@ def set_cached(key: str, value: Any, ttl: int | None) -> None:
         # ==== STRUCTURED LOGGING ====
         logger.error(f"Failed to write to Redis cache for key '{key}'. Error: {e!s}")
 
+
 def delete_cached(key: str) -> None:
     """
     Deletes a cached value.
@@ -198,6 +205,7 @@ def delete_cached(key: str) -> None:
         key: The cache key
     """
     redis_client.delete(key)
+
 
 def invalidate_pattern(pattern: str) -> int:
     """

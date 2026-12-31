@@ -1,6 +1,7 @@
 """
 Routes for root-level organization administration.
 """
+
 import logging
 
 logger = logging.getLogger(__name__)
@@ -31,10 +32,15 @@ from app.config import API_VERSION
 # Configure router
 router = APIRouter(prefix="/v1/root")
 
+
 # CREATE a organization (root)
 @router.post("/organizations", status_code=201)
 @limiter.limit("50/minute")
-async def create_org(request: Request, org_data: OrganizationCreate, user_id: int | None = Depends(verify_user_token)):
+async def create_org(
+    request: Request,
+    org_data: OrganizationCreate,
+    user_id: int | None = Depends(verify_user_token),
+):
     """
     Creates a new organization for the root administrator.
 
@@ -51,10 +57,14 @@ async def create_org(request: Request, org_data: OrganizationCreate, user_id: in
     """
     # Check if the current account is a ROOT account; if it isn't, return 403
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Create the organization
-    recent_org = await create_organization(org_data.name, org_data.slug, org_data.min_work_time, org_data.max_work_time)
+    recent_org = await create_organization(
+        org_data.name, org_data.slug, org_data.min_work_time, org_data.max_work_time
+    )
     await create_organization_settings(recent_org)
 
     # Return the success message
@@ -65,7 +75,7 @@ async def create_org(request: Request, org_data: OrganizationCreate, user_id: in
             "name": org_data.name,
             "slug": org_data.slug,
             "min_work_time": org_data.min_work_time,
-            "max_work_time": org_data.max_work_time
+            "max_work_time": org_data.max_work_time,
         }
 
         # Get IP Address
@@ -75,20 +85,18 @@ async def create_org(request: Request, org_data: OrganizationCreate, user_id: in
         await log_action(
             organization_id=None,
             actor_user_id=user_id,
-            action='CREATE',
-            entity_type='ORGANIZATION',
+            action="CREATE",
+            entity_type="ORGANIZATION",
             entity_id=recent_org,
             old_values=None,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
         # ==== STRUCTURED LOGGING ====
-        logger.info(
-            f"ROOT: Organization created: id={recent_org}"
-        )
+        logger.info(f"ROOT: Organization created: id={recent_org}")
 
         success_dict = {
             "message": f"ROOT: Organization successfully created. OrgID = {recent_org}."
@@ -96,10 +104,13 @@ async def create_org(request: Request, org_data: OrganizationCreate, user_id: in
 
     return success_dict
 
+
 # READ a organizations info (root)
 @router.get("/organizations/{id}", status_code=200)
 @limiter.limit("200/minute")
-async def get_organization(request: Request, id: int, user_id: int | None = Depends(verify_user_token)):
+async def get_organization(
+    request: Request, id: int, user_id: int | None = Depends(verify_user_token)
+):
     """
     Retrieves information about a specific organization.
 
@@ -117,21 +128,32 @@ async def get_organization(request: Request, id: int, user_id: int | None = Depe
     is_real = await search_organization_by_id(id)
 
     if not is_real:
-        raise HTTPException(status_code=404, detail="Organization not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Organization not found or doesn't exist."
+        )
 
     # Check the current user's access
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You do not have permission to access this resource.")
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this resource.",
+        )
 
     # Else, get the organization info and return it
     org_dict = await search_organization_by_id(id)
 
     return org_dict
 
+
 # UPDATE a organization's information (root)
 @router.patch("/organizations/{id}", status_code=200)
 @limiter.limit("50/minute")
-async def update_org(request: Request, id: int, org_data: OrganizationUpdate, user_id: int | None = Depends(verify_user_token)):
+async def update_org(
+    request: Request,
+    id: int,
+    org_data: OrganizationUpdate,
+    user_id: int | None = Depends(verify_user_token),
+):
     """
     Updates the information of an existing organization.
 
@@ -151,23 +173,34 @@ async def update_org(request: Request, id: int, org_data: OrganizationUpdate, us
     is_real = await search_organization_by_id(id)
 
     if not is_real:
-        raise HTTPException(status_code=404, detail="Organization not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Organization not found or doesn't exist."
+        )
 
     # Check the current user's access
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You do not have permission to access this resource.")
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this resource.",
+        )
 
     # Else, update the organization information
-    is_updated = await update_organization(id, org_data.name, org_data.slug, org_data.min_work_time, org_data.max_work_time)
+    is_updated = await update_organization(
+        id, org_data.name, org_data.slug, org_data.min_work_time, org_data.max_work_time
+    )
 
     if is_updated:
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
         new_values = {}
-        if org_data.name is not None: new_values["name"] = org_data.name
-        if org_data.slug is not None: new_values["slug"] = org_data.slug
-        if org_data.min_work_time is not None: new_values["min_work_time"] = org_data.min_work_time
-        if org_data.max_work_time is not None: new_values["max_work_time"] = org_data.max_work_time
+        if org_data.name is not None:
+            new_values["name"] = org_data.name
+        if org_data.slug is not None:
+            new_values["slug"] = org_data.slug
+        if org_data.min_work_time is not None:
+            new_values["min_work_time"] = org_data.min_work_time
+        if org_data.max_work_time is not None:
+            new_values["max_work_time"] = org_data.max_work_time
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
@@ -176,13 +209,13 @@ async def update_org(request: Request, id: int, org_data: OrganizationUpdate, us
         await log_action(
             organization_id=id,
             actor_user_id=user_id,
-            action='UPDATE',
-            entity_type='ORGANIZATION',
+            action="UPDATE",
+            entity_type="ORGANIZATION",
             entity_id=id,
             old_values=is_real,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -190,7 +223,7 @@ async def update_org(request: Request, id: int, org_data: OrganizationUpdate, us
         # Sanitize time fields
         updated_values = {}
         for key, value in new_values.items():
-            if key in ['min_work_time', 'max_work_time'] and value is not None:
+            if key in ["min_work_time", "max_work_time"] and value is not None:
                 updated_values[key] = value.isoformat()
             else:
                 updated_values[key] = value
@@ -204,12 +237,15 @@ async def update_org(request: Request, id: int, org_data: OrganizationUpdate, us
 
         return is_updated
 
+
 # ==========================================
 # ORGANIZATION SETTINGS ROUTES
 # ==========================================
 @router.get("/organizations/{id}/settings", status_code=200)
 @limiter.limit("50/minute")
-async def get_org_settings(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def get_org_settings(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Retrieves the settings for a specific organization.
 
@@ -227,20 +263,30 @@ async def get_org_settings(request: Request, id: int, user_id: int = Depends(ver
     is_real = await search_organization_by_id(id)
 
     if not is_real:
-        raise HTTPException(status_code=404, detail="Organization not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Organization not found or doesn't exist."
+        )
 
     # If it does, check if the current user is a root or the Owner of the organization; If not, return 403
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information."
+        )
 
     # Else, get the organization settings information and return it
     org_settings = await get_organization_settings(id)
 
     return org_settings
 
+
 @router.patch("/organizations/{id}/settings", status_code=200)
 @limiter.limit("20/minute")
-async def update_org_settings(request: Request, id: int, settings: OrganizationSettingsUpdate, user_id: int = Depends(verify_user_token)):
+async def update_org_settings(
+    request: Request,
+    id: int,
+    settings: OrganizationSettingsUpdate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Updates selected settings for a specific organization.
 
@@ -260,11 +306,15 @@ async def update_org_settings(request: Request, id: int, settings: OrganizationS
     is_real = await search_organization_by_id(id)
 
     if not is_real:
-        raise HTTPException(status_code=404, detail="Organization not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Organization not found or doesn't exist."
+        )
 
     # If it does, check if the current user is a root or the Owner of the organization; If not, return 403
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information."
+        )
 
     # Get the organization current settings
     old_values = await get_organization_settings(id)
@@ -276,18 +326,23 @@ async def update_org_settings(request: Request, id: int, settings: OrganizationS
         settings.cancellation_buffer_hours,
         settings.waitlist_max_attempts,
         settings.waitlist_offer_minutes,
-        settings.waitlist_cooldown_minutes
+        settings.waitlist_cooldown_minutes,
     )
 
     if is_updated:
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
         new_values = {}
-        if settings.operating_weekdays is not None: new_values["operating_weekdays"] = settings.operating_weekdays
-        if settings.cancellation_buffer_hours is not None: new_values["cancellation_buffer_hours"] = settings.cancellation_buffer_hours
-        if settings.waitlist_max_attempts is not None: new_values["waitlist_max_attempts"] = settings.waitlist_max_attempts
-        if settings.waitlist_offer_minutes is not None: new_values["waitlist_offer_minutes"] = settings.waitlist_offer_minutes
-        if settings.waitlist_cooldown_minutes is not None: new_values["waitlist_cooldown_minutes"] = settings.waitlist_cooldown_minutes
+        if settings.operating_weekdays is not None:
+            new_values["operating_weekdays"] = settings.operating_weekdays
+        if settings.cancellation_buffer_hours is not None:
+            new_values["cancellation_buffer_hours"] = settings.cancellation_buffer_hours
+        if settings.waitlist_max_attempts is not None:
+            new_values["waitlist_max_attempts"] = settings.waitlist_max_attempts
+        if settings.waitlist_offer_minutes is not None:
+            new_values["waitlist_offer_minutes"] = settings.waitlist_offer_minutes
+        if settings.waitlist_cooldown_minutes is not None:
+            new_values["waitlist_cooldown_minutes"] = settings.waitlist_cooldown_minutes
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
@@ -296,13 +351,13 @@ async def update_org_settings(request: Request, id: int, settings: OrganizationS
         await log_action(
             organization_id=id,
             actor_user_id=user_id,
-            action='UPDATE',
-            entity_type='ORGANIZATION SETTINGS',
+            action="UPDATE",
+            entity_type="ORGANIZATION SETTINGS",
             entity_id=id,
             old_values=old_values,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 

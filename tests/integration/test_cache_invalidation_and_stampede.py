@@ -8,7 +8,7 @@ Integration tests for cache invalidation, uncached availability checks, and mute
   with `Retry-After: 45` on timeout.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -47,7 +47,7 @@ async def test_storefront_availability_cache_invalidated_after_writes(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_day = (datetime.now(timezone.utc) + timedelta(days=28)).date()
+    target_day = (datetime.now(UTC) + timedelta(days=28)).date()
     slot_str = f"{target_day.isoformat()}T10:00:00"
     avail_url = (
         f"/v1/availability?organization_id={setup['org_id']}"
@@ -62,13 +62,21 @@ async def test_storefront_availability_cache_invalidated_after_writes(client):
     assert slot_str in r1.json()
 
     # Confirm key exists in Redis
-    avail_keys = list(cache_service.redis_client.scan_iter(match="cache:booking_availability:*"))
+    avail_keys = list(
+        cache_service.redis_client.scan_iter(match="cache:booking_availability:*")
+    )
     assert len(avail_keys) >= 1
 
     # Book appointment -> must invalidate availability cache after COMMIT
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         book_resp = await client.post(
             "/v1/appointments",
@@ -101,17 +109,32 @@ async def test_storefront_availability_cache_invalidated_after_writes(client):
                         ORDER BY id DESC LIMIT 1
                         """
                     ),
-                    {"prof_id": setup["prof_id"], "slot": f"{target_day.isoformat()} 10:00:00"},
+                    {
+                        "prof_id": setup["prof_id"],
+                        "slot": f"{target_day.isoformat()} 10:00:00",
+                    },
                 )
             ).scalar()
         )
 
     with (
-        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route,
+            "search_appointment_by_id",
+            new=search_appointment_as_dict,
+        ),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
-        del_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=setup["owner_headers"])
+        del_resp = await client.delete(
+            f"/v1/appointments/{appt_id}", headers=setup["owner_headers"]
+        )
     assert del_resp.status_code == 200
 
     r3 = await client.get(avail_url, headers=setup["owner_headers"])
@@ -120,7 +143,9 @@ async def test_storefront_availability_cache_invalidated_after_writes(client):
 
 
 @pytest.mark.asyncio
-async def test_creation_ignores_stale_availability_cache_and_separates_409_vs_422(client):
+async def test_creation_ignores_stale_availability_cache_and_separates_409_vs_422(
+    client,
+):
     """
     Verifies that appointment creation:
     - Even if `cache:booking_availability:*` is poisoned with stale free slots while the slot
@@ -132,7 +157,7 @@ async def test_creation_ignores_stale_availability_cache_and_separates_409_vs_42
     setup = await setup_appointment_prerequisites(client, root_headers)
     other_org = await setup_org_with_owner(client, root_headers)
 
-    target_day = (datetime.now(timezone.utc) + timedelta(days=29)).date()
+    target_day = (datetime.now(UTC) + timedelta(days=29)).date()
     slot_naive = datetime.combine(target_day, datetime.min.time()).replace(hour=11)
 
     # Plant stale cache entry claiming slot is available
@@ -141,7 +166,9 @@ async def test_creation_ignores_stale_availability_cache_and_separates_409_vs_42
         f"'professional_id': {setup['prof_id']}, 'procedure_id': {setup['proc_id']}, "
         f"'date': '{target_day.isoformat()}'}}"
     )
-    cache_service.set_cached(stale_key, {"available_slots": [slot_naive.isoformat()]}, ttl=60)
+    cache_service.set_cached(
+        stale_key, {"available_slots": [slot_naive.isoformat()]}, ttl=60
+    )
 
     # Occupy slot directly in DB
     async with db_module.engine.begin() as conn:
@@ -169,8 +196,14 @@ async def test_creation_ignores_stale_availability_cache_and_separates_409_vs_42
         )
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         # 1. Stale cache says free, DB says occupied -> must return 409 Conflict
         conflict_resp = await client.post(
@@ -215,7 +248,7 @@ async def test_cache_repopulation_mutex_timeout_returns_503_with_retry_after(cli
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_day = (datetime.now(timezone.utc) + timedelta(days=30)).date()
+    target_day = (datetime.now(UTC) + timedelta(days=30)).date()
     avail_url = (
         f"/v1/availability?organization_id={setup['org_id']}"
         f"&professional_id={setup['prof_id']}"

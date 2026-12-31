@@ -12,6 +12,7 @@ load_dotenv()
 # API Version
 API_VERSION = "1.2.0"
 
+
 # Settings class
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -39,7 +40,7 @@ class Settings(BaseSettings):
     # ==== EXTERNAL APIs ====
     REDIS_SECRET_KEY: str
     REDIS_PASSWORD: str | None = None
-    CACHE_DEFAULT_TTL: int = 1800 # 30 mins
+    CACHE_DEFAULT_TTL: int = 1800  # 30 mins
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
     REDIS_DB: int = 0
@@ -47,5 +48,6 @@ class Settings(BaseSettings):
     # ==== LOGGING ====
     LOG_FORMAT: Literal["TEXT", "JSON"] = "TEXT"
     LOG_LEVEL: str = "INFO"
+
 
 settings = Settings()

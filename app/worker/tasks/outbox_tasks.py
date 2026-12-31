@@ -24,6 +24,7 @@ async def _run_process_event(event_id: int) -> dict[str, Any]:
     finally:
         await worker_engine.dispose()
 
+
 async def _run_sweeper() -> dict[str, int]:
     worker_engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     register_lock_wait_timeout(worker_engine)
@@ -31,6 +32,7 @@ async def _run_sweeper() -> dict[str, int]:
         return await sweep_outbox_events(db_engine=worker_engine)
     finally:
         await worker_engine.dispose()
+
 
 @celery_app.task(
     name="app.worker.tasks.outbox_tasks.process_outbox_event",
@@ -53,6 +55,7 @@ def process_outbox_event(event_id: int) -> dict[str, Any]:
             countdown=int(result["countdown"]),
         )
     return result
+
 
 @celery_app.task(name="app.worker.tasks.outbox_tasks.sweep_outbox_events_task")
 def sweep_outbox_events_task() -> dict[str, int]:

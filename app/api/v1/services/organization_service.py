@@ -11,7 +11,9 @@ from app.database import engine
 
 
 # DATABASE OPERATIONS
-async def create_organization(name: str, slug: str, min_work_time: time, max_work_time: time) -> int:
+async def create_organization(
+    name: str, slug: str, min_work_time: time, max_work_time: time
+) -> int:
     """
     Creates a new organization record.
 
@@ -29,7 +31,15 @@ async def create_organization(name: str, slug: str, min_work_time: time, max_wor
         INSERT INTO organizations (name, slug, min_work_time, max_work_time)
         VALUES (:name, :slug, :min_work_time, :max_work_time)
         """
-        await conn.execute(text(create_query), {"name": name, "slug": slug, "min_work_time": min_work_time, "max_work_time": max_work_time})
+        await conn.execute(
+            text(create_query),
+            {
+                "name": name,
+                "slug": slug,
+                "min_work_time": min_work_time,
+                "max_work_time": max_work_time,
+            },
+        )
 
         select_query = """
         SELECT id FROM organizations WHERE slug = :slug
@@ -39,6 +49,7 @@ async def create_organization(name: str, slug: str, min_work_time: time, max_wor
         recent_org_id = query.scalar()
 
     return recent_org_id
+
 
 async def search_organization_by_id(id: int) -> dict | None:
     """
@@ -51,10 +62,13 @@ async def search_organization_by_id(id: int) -> dict | None:
         dict | None: The organization record as a dictionary, or None if it does not exist
     """
     async with engine.connect() as conn:
-        query = await conn.execute(text("SELECT * FROM organizations WHERE id = :id"), {"id": id})
+        query = await conn.execute(
+            text("SELECT * FROM organizations WHERE id = :id"), {"id": id}
+        )
         results = query.mappings().one_or_none()
 
     return results
+
 
 async def list_all_organizations() -> list[dict] | None:
     """
@@ -74,7 +88,10 @@ async def list_all_organizations() -> list[dict] | None:
 
     return registered_organizations
 
-async def update_organization(organization_id: int, name: str, slug: str, min_work_time: time, max_work_time: time) -> dict | None:
+
+async def update_organization(
+    organization_id: int, name: str, slug: str, min_work_time: time, max_work_time: time
+) -> dict | None:
     """
     Updates the organization profile with the provided values.
 
@@ -112,14 +129,20 @@ async def update_organization(organization_id: int, name: str, slug: str, min_wo
         if not updates:
             return None
 
-        query = f"UPDATE organizations SET {', '.join(updates)} WHERE id = :organization_id"
+        query = (
+            f"UPDATE organizations SET {', '.join(updates)} WHERE id = :organization_id"
+        )
 
         await conn.execute(text(query), params)
 
-        retrieve_query = await conn.execute(text("SELECT * FROM organizations WHERE id = :organization_id"), {"organization_id": organization_id})
+        retrieve_query = await conn.execute(
+            text("SELECT * FROM organizations WHERE id = :organization_id"),
+            {"organization_id": organization_id},
+        )
         updated_org = retrieve_query.mappings().one_or_none()
 
     return updated_org
+
 
 # Access verification function
 async def check_organization_access(user_id: int, organization_id: int) -> bool:

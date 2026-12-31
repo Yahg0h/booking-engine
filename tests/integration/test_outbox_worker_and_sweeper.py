@@ -12,7 +12,7 @@ Integration tests for Transactional Outbox, Worker, and Sweeper:
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -48,7 +48,9 @@ def test_process_outbox_event_task_has_zero_celery_autoretry():
 
 
 @pytest.mark.asyncio
-async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_handler(client):
+async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_handler(
+    client,
+):
     """
     - Cancelling an appointment inserts an outbox_events row and calls `.delay(event_id)` post-COMMIT.
     - Processing marks PROCESSED with processed_at and sets waitlist `notified_at`.
@@ -58,16 +60,20 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    slot_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=24)
-    )
+    slot_start = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=24)
 
     # Book appointment
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         book_resp = await client.post(
             "/v1/appointments",
@@ -108,12 +114,18 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
                 VALUES (:org_id, :name, :email, '+5511933332222', TRUE)
                 """
             ),
-            {"org_id": setup["org_id"], "name": unique_name("OutboxWL"), "email": unique_email()},
+            {
+                "org_id": setup["org_id"],
+                "name": unique_name("OutboxWL"),
+                "email": unique_email(),
+            },
         )
         wl_cust_id = int(
             (
                 await conn.execute(
-                    text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+                    text(
+                        "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+                    ),
                     {"org_id": setup["org_id"]},
                 )
             ).scalar()
@@ -124,7 +136,7 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
         json={
             "professional_id": setup["prof_id"],
             "customer_id": wl_cust_id,
-            "start_at": slot_start.replace(tzinfo=timezone.utc).isoformat(),
+            "start_at": slot_start.replace(tzinfo=UTC).isoformat(),
         },
         headers=setup["owner_headers"],
     )
@@ -134,12 +146,28 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
     dispatched_ids: list[int] = []
 
     with (
-        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
-        patch.object(process_outbox_event, "delay", side_effect=lambda eid: dispatched_ids.append(eid)),
+        patch.object(
+            appointments_route,
+            "search_appointment_by_id",
+            new=search_appointment_as_dict,
+        ),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
+        patch.object(
+            process_outbox_event,
+            "delay",
+            side_effect=lambda eid: dispatched_ids.append(eid),
+        ),
     ):
-        del_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=setup["owner_headers"])
+        del_resp = await client.delete(
+            f"/v1/appointments/{appt_id}", headers=setup["owner_headers"]
+        )
 
     assert del_resp.status_code == 200
     assert len(dispatched_ids) == 1
@@ -152,17 +180,27 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
 
     async with db_module.engine.connect() as conn:
         outbox_row = (
-            await conn.execute(
-                text("SELECT status, processed_at, retry_count FROM outbox_events WHERE id = :id"),
-                {"id": event_id},
+            (
+                await conn.execute(
+                    text(
+                        "SELECT status, processed_at, retry_count FROM outbox_events WHERE id = :id"
+                    ),
+                    {"id": event_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         wl_row_1 = (
-            await conn.execute(
-                text("SELECT notified_at FROM waitlist_entries WHERE id = :id"),
-                {"id": wl_entry_id},
+            (
+                await conn.execute(
+                    text("SELECT notified_at FROM waitlist_entries WHERE id = :id"),
+                    {"id": wl_entry_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
 
     assert outbox_row["status"] == "PROCESSED"
     assert outbox_row["processed_at"] is not None
@@ -175,11 +213,15 @@ async def test_outbox_event_created_and_dispatched_on_cancel_and_idempotent_hand
 
     async with db_module.engine.connect() as conn:
         wl_row_2 = (
-            await conn.execute(
-                text("SELECT notified_at FROM waitlist_entries WHERE id = :id"),
-                {"id": wl_entry_id},
+            (
+                await conn.execute(
+                    text("SELECT notified_at FROM waitlist_entries WHERE id = :id"),
+                    {"id": wl_entry_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
     assert wl_row_2["notified_at"] == first_notified_at
 
 
@@ -206,8 +248,12 @@ async def test_atomic_claim_and_max_retries_transition_to_failed(client):
 
     # Only one concurrent worker claims and executes the event.
     r1, r2 = await asyncio.gather(
-        process_single_outbox_event(event_id, db_engine=db_module.engine, handler_override=slow_success_handler),
-        process_single_outbox_event(event_id, db_engine=db_module.engine, handler_override=slow_success_handler),
+        process_single_outbox_event(
+            event_id, db_engine=db_module.engine, handler_override=slow_success_handler
+        ),
+        process_single_outbox_event(
+            event_id, db_engine=db_module.engine, handler_override=slow_success_handler
+        ),
     )
     statuses = sorted([r1["status"], r2["status"]])
     assert statuses == ["PROCESSED", "SKIPPED"]
@@ -227,7 +273,9 @@ async def test_atomic_claim_and_max_retries_transition_to_failed(client):
 
     for attempt in range(1, 5):
         res = await process_single_outbox_event(
-            fail_event_id, db_engine=db_module.engine, handler_override=always_fail_handler
+            fail_event_id,
+            db_engine=db_module.engine,
+            handler_override=always_fail_handler,
         )
         assert res["status"] == "RETRY_SCHEDULED"
         assert res["retry_count"] == attempt
@@ -237,15 +285,23 @@ async def test_atomic_claim_and_max_retries_transition_to_failed(client):
             # proving that next_attempt_at (in the future) is what blocks premature dispatch.
             async with db_module.engine.begin() as conn:
                 await conn.execute(
-                    text("UPDATE outbox_events SET created_at = NOW() - INTERVAL 60 SECOND WHERE id = :id"),
+                    text(
+                        "UPDATE outbox_events SET created_at = NOW() - INTERVAL 60 SECOND WHERE id = :id"
+                    ),
                     {"id": fail_event_id},
                 )
                 ts_row = (
-                    await conn.execute(
-                        text("SELECT created_at, next_attempt_at FROM outbox_events WHERE id = :id"),
-                        {"id": fail_event_id},
+                    (
+                        await conn.execute(
+                            text(
+                                "SELECT created_at, next_attempt_at FROM outbox_events WHERE id = :id"
+                            ),
+                            {"id": fail_event_id},
+                        )
                     )
-                ).mappings().one()
+                    .mappings()
+                    .one()
+                )
             assert ts_row["next_attempt_at"] > ts_row["created_at"]
 
             premature_dispatches: list[int] = []
@@ -265,11 +321,17 @@ async def test_atomic_claim_and_max_retries_transition_to_failed(client):
 
     async with db_module.engine.connect() as conn:
         db_row = (
-            await conn.execute(
-                text("SELECT status, retry_count FROM outbox_events WHERE id = :id"),
-                {"id": fail_event_id},
+            (
+                await conn.execute(
+                    text(
+                        "SELECT status, retry_count FROM outbox_events WHERE id = :id"
+                    ),
+                    {"id": fail_event_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
     assert db_row["status"] == "FAILED"
     assert int(db_row["retry_count"]) == 5
 
@@ -282,7 +344,9 @@ async def test_sweeper_recovers_crashed_processing_and_lost_pending_events(clien
     """
     async with db_module.engine.begin() as conn:
         await conn.execute(
-            text("DELETE FROM outbox_events WHERE aggregate_id IN (70001, 70002, 70003)")
+            text(
+                "DELETE FROM outbox_events WHERE aggregate_id IN (70001, 70002, 70003)"
+            )
         )
         await conn.execute(
             text(
@@ -317,22 +381,28 @@ async def test_sweeper_recovers_crashed_processing_and_lost_pending_events(clien
             )
         )
         rows = (
-            await conn.execute(
-                text(
-                    """
+            (
+                await conn.execute(
+                    text(
+                        """
                     SELECT id, aggregate_id FROM outbox_events
                     WHERE aggregate_id IN (70001, 70002, 70003)
                     ORDER BY aggregate_id ASC
                     """
+                    )
                 )
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         pending_id = int(rows[0]["id"])
         crashed_id = int(rows[1]["id"])
         backoff_id = int(rows[2]["id"])
 
     dispatched: list[int] = []
-    with patch.object(process_outbox_event, "delay", side_effect=lambda eid: dispatched.append(eid)):
+    with patch.object(
+        process_outbox_event, "delay", side_effect=lambda eid: dispatched.append(eid)
+    ):
         summary = await sweep_outbox_events(db_engine=db_module.engine)
 
     assert summary["rescued_processing"] >= 1
@@ -343,10 +413,16 @@ async def test_sweeper_recovers_crashed_processing_and_lost_pending_events(clien
     # Verify crashed_id was reset to PENDING with retry_count still == 2 (not incremented by sweeper)
     async with db_module.engine.connect() as conn:
         crashed_row = (
-            await conn.execute(
-                text("SELECT status, retry_count FROM outbox_events WHERE id = :id"),
-                {"id": crashed_id},
+            (
+                await conn.execute(
+                    text(
+                        "SELECT status, retry_count FROM outbox_events WHERE id = :id"
+                    ),
+                    {"id": crashed_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
     assert crashed_row["status"] == "PENDING"
     assert int(crashed_row["retry_count"]) == 2

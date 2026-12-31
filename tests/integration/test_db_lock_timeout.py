@@ -31,6 +31,7 @@ async def test_main_engine_sets_innodb_lock_wait_timeout_to_2():
 
     assert timeout_val == 2
 
+
 @pytest.mark.asyncio
 async def test_worker_engine_sets_innodb_lock_wait_timeout_to_2():
     """Verifies that worker engines using NullPool and register_lock_wait_timeout use a timeout of 2."""
@@ -38,12 +39,15 @@ async def test_worker_engine_sets_innodb_lock_wait_timeout_to_2():
     register_lock_wait_timeout(worker_engine)
     try:
         async with worker_engine.connect() as conn:
-            result = await conn.execute(text("SELECT @@SESSION.innodb_lock_wait_timeout"))
+            result = await conn.execute(
+                text("SELECT @@SESSION.innodb_lock_wait_timeout")
+            )
             timeout_val = result.scalar()
 
         assert timeout_val == 2
     finally:
         await worker_engine.dispose()
+
 
 @pytest.mark.asyncio
 async def test_concurrent_for_update_fails_with_1205_around_2_seconds(client):
@@ -74,7 +78,9 @@ async def test_concurrent_for_update_fails_with_1205_around_2_seconds(client):
             )
             prof_id = (
                 await conn.execute(
-                    text("SELECT id FROM professionals WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+                    text(
+                        "SELECT id FROM professionals WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+                    ),
                     {"org_id": org_id},
                 )
             ).scalar()

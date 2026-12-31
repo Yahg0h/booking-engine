@@ -10,7 +10,6 @@ from app.api.v1.routes.root import reports as root_reports_route
 from app.api.v1.services.auth_service import verify_user_token
 from app.main import app
 
-
 REPORT_CASES = [
     (
         "appointments",
@@ -18,7 +17,13 @@ REPORT_CASES = [
         "generate_appointments_report",
         "Appointments Report",
         "appointments_report",
-        {"org_id": None, "start_date": None, "end_date": None, "professional_id": None, "customer_id": None},
+        {
+            "org_id": None,
+            "start_date": None,
+            "end_date": None,
+            "professional_id": None,
+            "customer_id": None,
+        },
     ),
     (
         "revenue",
@@ -26,7 +31,13 @@ REPORT_CASES = [
         "generate_revenue_report",
         "Revenue Report",
         "revenue_report",
-        {"org_id": None, "start_date": None, "end_date": None, "professional_id": None, "group_by": "month"},
+        {
+            "org_id": None,
+            "start_date": None,
+            "end_date": None,
+            "professional_id": None,
+            "group_by": "month",
+        },
     ),
     (
         "customers",
@@ -68,7 +79,14 @@ def _mock_download_generators(monkeypatch, route_module, format: str):
     cache_mock = Mock()
     monkeypatch.setattr(route_module, generator_name, generator_mock)
     monkeypatch.setattr(route_module, "set_cached", cache_mock)
-    return generator_name, generator_mock, cache_mock, download_buffer, media_type, extension
+    return (
+        generator_name,
+        generator_mock,
+        cache_mock,
+        download_buffer,
+        media_type,
+        extension,
+    )
 
 
 @pytest.mark.asyncio
@@ -93,10 +111,12 @@ async def test_root_report_endpoints_generate_requested_file_and_cache_report(
     service_mock = AsyncMock(return_value=report_data)
     monkeypatch.setattr(root_reports_route, service_name, service_mock)
     monkeypatch.setattr(root_reports_route, "is_root", AsyncMock(return_value=True))
-    _, generator_mock, cache_mock, download_buffer, media_type, extension = _mock_download_generators(
-        monkeypatch,
-        root_reports_route,
-        format,
+    _, generator_mock, cache_mock, download_buffer, media_type, extension = (
+        _mock_download_generators(
+            monkeypatch,
+            root_reports_route,
+            format,
+        )
     )
 
     response = await client.get(
@@ -106,7 +126,10 @@ async def test_root_report_endpoints_generate_requested_file_and_cache_report(
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith(media_type)
-    assert response.headers["content-disposition"] == f"attachment; filename={filename}.{extension}"
+    assert (
+        response.headers["content-disposition"]
+        == f"attachment; filename={filename}.{extension}"
+    )
     expected_content = download_buffer.getvalue()
     if isinstance(expected_content, str):
         expected_content = expected_content.encode()
@@ -114,7 +137,10 @@ async def test_root_report_endpoints_generate_requested_file_and_cache_report(
     service_mock.assert_awaited_once_with(**service_kwargs)
     generator_mock.assert_called_once_with(report_data)
     cache_mock.assert_called_once_with(
-        f"cache:global_report_{kind}:None:None:None" + (":None" if kind == "appointments" else ":month" if kind == "revenue" else ""),
+        f"cache:global_report_{kind}:None:None:None"
+        + (
+            ":None" if kind == "appointments" else ":month" if kind == "revenue" else ""
+        ),
         report_data,
         ttl=300,
     )
@@ -148,11 +174,15 @@ async def test_organization_report_endpoints_generate_requested_file_and_cache_r
         "search_organization_by_id",
         AsyncMock(return_value={"id": organization_id}),
     )
-    monkeypatch.setattr(organizations_route, "check_organization_access", AsyncMock(return_value=True))
-    _, generator_mock, cache_mock, download_buffer, media_type, extension = _mock_download_generators(
-        monkeypatch,
-        organizations_route,
-        format,
+    monkeypatch.setattr(
+        organizations_route, "check_organization_access", AsyncMock(return_value=True)
+    )
+    _, generator_mock, cache_mock, download_buffer, media_type, extension = (
+        _mock_download_generators(
+            monkeypatch,
+            organizations_route,
+            format,
+        )
     )
 
     response = await client.get(
@@ -162,7 +192,10 @@ async def test_organization_report_endpoints_generate_requested_file_and_cache_r
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith(media_type)
-    assert response.headers["content-disposition"] == f"attachment; filename={filename}.{extension}"
+    assert (
+        response.headers["content-disposition"]
+        == f"attachment; filename={filename}.{extension}"
+    )
     expected_content = download_buffer.getvalue()
     if isinstance(expected_content, str):
         expected_content = expected_content.encode()

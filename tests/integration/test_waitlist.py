@@ -4,7 +4,7 @@ Integration tests for /v1/waitlist routes.
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -57,10 +57,13 @@ async def _create_future_appointment(
             },
         )
         q = await conn.execute(
-            text("SELECT id FROM appointments WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM appointments WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         return q.scalar()
+
 
 async def _occupy_slot_with_other_customer(
     *,
@@ -81,7 +84,9 @@ async def _occupy_slot_with_other_customer(
             {"org_id": org_id, "name": unique_name("Holder"), "email": unique_email()},
         )
         holder_q = await conn.execute(
-            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         holder_id = holder_q.scalar()
@@ -93,6 +98,7 @@ async def _occupy_slot_with_other_customer(
         procedure_id=procedure_id,
         start_at_naive=start_at_naive,
     )
+
 
 async def _seed_waitlist_fixtures(
     org_id: int,
@@ -112,7 +118,9 @@ async def _seed_waitlist_fixtures(
             {"org_id": org_id, "name": unique_name("Prof"), "is_active": prof_active},
         )
         prof_id_q = await conn.execute(
-            text("SELECT id FROM professionals WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM professionals WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         professional_id = prof_id_q.scalar()
@@ -127,7 +135,9 @@ async def _seed_waitlist_fixtures(
             {"org_id": org_id, "name": unique_name("Proc")},
         )
         proc_id_q = await conn.execute(
-            text("SELECT id FROM procedures WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM procedures WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         procedure_id = proc_id_q.scalar()
@@ -147,7 +157,9 @@ async def _seed_waitlist_fixtures(
             },
         )
         cust_id_q = await conn.execute(
-            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         customer_id = cust_id_q.scalar()
@@ -171,7 +183,9 @@ async def test_create_waitlist_entry_success_as_owner_and_staff(client, role):
         actor_id = data["owner"]["id"]
     else:
         staff = await api_create_staff(client, data["owner_headers"], data["org"]["id"])
-        actor_headers = await api_login_headers(client, staff["email"], staff["password"])
+        actor_headers = await api_login_headers(
+            client, staff["email"], staff["password"]
+        )
         actor_id = staff["id"]
 
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
@@ -255,7 +269,9 @@ async def test_create_waitlist_entry_professional_from_other_org_returns_403(cli
     org_b = await setup_org_with_owner(client, root_headers)
 
     staff_a = await api_create_staff(client, org_a["owner_headers"], org_a["org"]["id"])
-    staff_a_headers = await api_login_headers(client, staff_a["email"], staff_a["password"])
+    staff_a_headers = await api_login_headers(
+        client, staff_a["email"], staff_a["password"]
+    )
 
     seeded_a = await _seed_waitlist_fixtures(org_a["org"]["id"])
     seeded_b = await _seed_waitlist_fixtures(org_b["org"]["id"])
@@ -281,7 +297,9 @@ async def test_create_waitlist_entry_customer_from_other_org_returns_403(client)
     org_b = await setup_org_with_owner(client, root_headers)
 
     staff_a = await api_create_staff(client, org_a["owner_headers"], org_a["org"]["id"])
-    staff_a_headers = await api_login_headers(client, staff_a["email"], staff_a["password"])
+    staff_a_headers = await api_login_headers(
+        client, staff_a["email"], staff_a["password"]
+    )
 
     seeded_a = await _seed_waitlist_fixtures(org_a["org"]["id"])
     seeded_b = await _seed_waitlist_fixtures(org_b["org"]["id"])
@@ -512,15 +530,21 @@ async def test_create_waitlist_entry_duplicate_active_entry_returns_409(client):
         "start_at": "2026-12-25T10:00:00Z",
     }
 
-    first = await client.post("/v1/waitlist", json=payload, headers=data["owner_headers"])
+    first = await client.post(
+        "/v1/waitlist", json=payload, headers=data["owner_headers"]
+    )
     assert first.status_code == 201
 
-    second = await client.post("/v1/waitlist", json=payload, headers=data["owner_headers"])
+    second = await client.post(
+        "/v1/waitlist", json=payload, headers=data["owner_headers"]
+    )
     assert second.status_code == 409
 
 
 @pytest.mark.asyncio
-async def test_create_waitlist_entry_concurrent_race_one_succeeds_one_returns_409(client):
+async def test_create_waitlist_entry_concurrent_race_one_succeeds_one_returns_409(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -590,10 +614,16 @@ async def test_remove_waitlist_entry_in_queue_preserves_others_and_frees_slot(cl
                 VALUES (:org_id, :name, :email, '11988888888', TRUE)
                 """
             ),
-            {"org_id": data["org"]["id"], "name": unique_name("Customer2"), "email": unique_email()},
+            {
+                "org_id": data["org"]["id"],
+                "name": unique_name("Customer2"),
+                "email": unique_email(),
+            },
         )
         cust2_q = await conn.execute(
-            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": data["org"]["id"]},
         )
         customer_2_id = cust2_q.scalar()
@@ -635,7 +665,9 @@ async def test_remove_waitlist_entry_in_queue_preserves_others_and_frees_slot(cl
     # Second entry remains IN_QUEUE with joined_at untouched
     async with db_module.engine.connect() as conn:
         rows_q = await conn.execute(
-            text("SELECT * FROM waitlist_entries WHERE id IN (:id1, :id2) ORDER BY id ASC"),
+            text(
+                "SELECT * FROM waitlist_entries WHERE id IN (:id1, :id2) ORDER BY id ASC"
+            ),
             {"id1": entry_1["id"], "id2": entry_2["id"]},
         )
         rows = [dict(r) for r in rows_q.mappings().all()]
@@ -676,6 +708,7 @@ async def test_remove_waitlist_entry_in_queue_preserves_others_and_frees_slot(cl
         all_slot_entries = [dict(r) for r in all_slot_q.mappings().all()]
 
     assert resolve_slot_status(all_slot_entries) == SlotState.FREE
+
 
 @pytest.mark.asyncio
 async def test_remove_waitlist_entry_offered_returns_422_and_does_not_modify_db(client):
@@ -723,7 +756,9 @@ async def test_remove_waitlist_entry_offered_returns_422_and_does_not_modify_db(
     # Confirm DB row was completely untouched
     async with db_module.engine.connect() as conn:
         row_q = await conn.execute(
-            text("SELECT status, exit_reason, expires_at FROM waitlist_entries WHERE id = :id"),
+            text(
+                "SELECT status, exit_reason, expires_at FROM waitlist_entries WHERE id = :id"
+            ),
             {"id": entry_id},
         )
         row = row_q.mappings().one()
@@ -732,9 +767,12 @@ async def test_remove_waitlist_entry_offered_returns_422_and_does_not_modify_db(
     assert row["exit_reason"] is None
     assert row["expires_at"] is not None
 
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("terminal_status", ["CLOSED", "CANCELLED", "CONFIRMED"])
-async def test_remove_waitlist_entry_already_terminal_returns_409(client, terminal_status):
+async def test_remove_waitlist_entry_already_terminal_returns_409(
+    client, terminal_status
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -769,6 +807,7 @@ async def test_remove_waitlist_entry_already_terminal_returns_409(client, termin
     )
     assert remove_resp.status_code == 409
 
+
 @pytest.mark.asyncio
 async def test_remove_waitlist_entry_staff_from_other_org_returns_404(client):
     """
@@ -781,7 +820,9 @@ async def test_remove_waitlist_entry_staff_from_other_org_returns_404(client):
     org_b = await setup_org_with_owner(client, root_headers)
 
     staff_a = await api_create_staff(client, org_a["owner_headers"], org_a["org"]["id"])
-    staff_a_headers = await api_login_headers(client, staff_a["email"], staff_a["password"])
+    staff_a_headers = await api_login_headers(
+        client, staff_a["email"], staff_a["password"]
+    )
 
     seeded_b = await _seed_waitlist_fixtures(org_b["org"]["id"])
     await _occupy_slot_with_other_customer(
@@ -807,6 +848,7 @@ async def test_remove_waitlist_entry_staff_from_other_org_returns_404(client):
     )
     assert remove_resp.status_code == 404
 
+
 @pytest.mark.asyncio
 async def test_remove_waitlist_entry_nonexistent_returns_404(client):
     root = await api_register_root(client)
@@ -818,6 +860,7 @@ async def test_remove_waitlist_entry_nonexistent_returns_404(client):
         headers=data["owner_headers"],
     )
     assert remove_resp.status_code == 404
+
 
 @pytest.mark.asyncio
 async def test_remove_waitlist_entry_root_returns_403(client):
@@ -848,6 +891,7 @@ async def test_remove_waitlist_entry_root_returns_403(client):
         headers=root_headers,
     )
     assert remove_resp.status_code == 403
+
 
 @pytest.mark.asyncio
 async def test_remove_waitlist_entry_twice_returns_409_on_second_attempt(client):
@@ -889,8 +933,11 @@ async def test_remove_waitlist_entry_twice_returns_409_on_second_attempt(client)
     )
     assert second_remove.status_code == 409
 
+
 @pytest.mark.asyncio
-async def test_cancel_appointment_offers_next_eligible_in_waitlist_and_logs_audit(client):
+async def test_cancel_appointment_offers_next_eligible_in_waitlist_and_logs_audit(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -905,15 +952,21 @@ async def test_cancel_appointment_offers_next_eligible_in_waitlist_and_logs_audi
                 VALUES (:org_id, :name, :email, '11977777777', TRUE)
                 """
             ),
-            {"org_id": data["org"]["id"], "name": unique_name("Holder"), "email": unique_email()},
+            {
+                "org_id": data["org"]["id"],
+                "name": unique_name("Holder"),
+                "email": unique_email(),
+            },
         )
         holder_q = await conn.execute(
-            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": data["org"]["id"]},
         )
         holder_customer_id = holder_q.scalar()
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=5)
     slot_naive = slot_utc.replace(tzinfo=None)
 
     appt_id = await _create_future_appointment(
@@ -944,7 +997,9 @@ async def test_cancel_appointment_offers_next_eligible_in_waitlist_and_logs_audi
 
     async with db_module.engine.connect() as conn:
         wl_q = await conn.execute(
-            text("SELECT status, expires_at, viewed_at FROM waitlist_entries WHERE id = :id"),
+            text(
+                "SELECT status, expires_at, viewed_at FROM waitlist_entries WHERE id = :id"
+            ),
             {"id": entry_id},
         )
         wl_row = wl_q.mappings().one()
@@ -975,7 +1030,7 @@ async def test_cancel_appointment_with_empty_waitlist_succeeds_without_offer(cli
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=5)
     appt_id = await _create_future_appointment(
         org_id=data["org"]["id"],
         customer_id=seeded["customer_id"],
@@ -1006,15 +1061,21 @@ async def test_cancel_appointment_when_all_entries_in_cooldown_makes_no_offer(cl
                 VALUES (:org_id, :name, :email, '11966666666', TRUE)
                 """
             ),
-            {"org_id": data["org"]["id"], "name": unique_name("Holder2"), "email": unique_email()},
+            {
+                "org_id": data["org"]["id"],
+                "name": unique_name("Holder2"),
+                "email": unique_email(),
+            },
         )
         holder_q = await conn.execute(
-            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": data["org"]["id"]},
         )
         holder_id = holder_q.scalar()
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=5)
     slot_naive = slot_utc.replace(tzinfo=None)
     appt_id = await _create_future_appointment(
         org_id=data["org"]["id"],
@@ -1039,10 +1100,16 @@ async def test_cancel_appointment_when_all_entries_in_cooldown_makes_no_offer(cl
     async with db_module.engine.begin() as conn:
         await conn.execute(
             text("UPDATE waitlist_entries SET next_offer_at = :future WHERE id = :id"),
-            {"future": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=10), "id": entry_id},
+            {
+                "future": datetime.now(UTC).replace(tzinfo=None)
+                + timedelta(minutes=10),
+                "id": entry_id,
+            },
         )
 
-    cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+    cancel_resp = await client.delete(
+        f"/v1/appointments/{appt_id}", headers=data["owner_headers"]
+    )
     assert cancel_resp.status_code == 200
 
     async with db_module.engine.connect() as conn:
@@ -1054,14 +1121,16 @@ async def test_cancel_appointment_when_all_entries_in_cooldown_makes_no_offer(cl
 
 
 @pytest.mark.asyncio
-async def test_cancel_appointment_when_slot_already_has_offer_does_not_create_second_offer(client):
+async def test_cancel_appointment_when_slot_already_has_offer_does_not_create_second_offer(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
     seeded_1 = await _seed_waitlist_fixtures(data["org"]["id"])
     seeded_2 = await _seed_waitlist_fixtures(data["org"]["id"])
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=5)
     slot_naive = slot_utc.replace(tzinfo=None)
     appt_id = await _create_future_appointment(
         org_id=data["org"]["id"],
@@ -1090,7 +1159,8 @@ async def test_cancel_appointment_when_slot_already_has_offer_does_not_create_se
                 "start_at": slot_naive,
                 "cust_id": seeded_1["customer_id"],
                 "joined": slot_naive - timedelta(hours=2),
-                "expires": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=10),
+                "expires": datetime.now(UTC).replace(tzinfo=None)
+                + timedelta(minutes=10),
             },
         )
         await conn.execute(
@@ -1113,7 +1183,9 @@ async def test_cancel_appointment_when_slot_already_has_offer_does_not_create_se
             },
         )
 
-    cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+    cancel_resp = await client.delete(
+        f"/v1/appointments/{appt_id}", headers=data["owner_headers"]
+    )
     assert cancel_resp.status_code == 200
 
     async with db_module.engine.connect() as conn:
@@ -1135,7 +1207,9 @@ async def test_cancel_appointment_when_slot_already_has_offer_does_not_create_se
 
 
 @pytest.mark.asyncio
-async def test_cancel_appointment_rolls_back_when_waitlist_offer_fails_mid_transaction(client):
+async def test_cancel_appointment_rolls_back_when_waitlist_offer_fails_mid_transaction(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -1149,15 +1223,21 @@ async def test_cancel_appointment_rolls_back_when_waitlist_offer_fails_mid_trans
                 VALUES (:org_id, :name, :email, '11955555555', TRUE)
                 """
             ),
-            {"org_id": data["org"]["id"], "name": unique_name("Holder3"), "email": unique_email()},
+            {
+                "org_id": data["org"]["id"],
+                "name": unique_name("Holder3"),
+                "email": unique_email(),
+            },
         )
         holder_q = await conn.execute(
-            text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": data["org"]["id"]},
         )
         holder_id = holder_q.scalar()
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=5)
     slot_naive = slot_utc.replace(tzinfo=None)
     appt_id = await _create_future_appointment(
         org_id=data["org"]["id"],
@@ -1185,7 +1265,9 @@ async def test_cancel_appointment_rolls_back_when_waitlist_offer_fails_mid_trans
             side_effect=RuntimeError("Simulated mid-transaction failure"),
         ),
     ):
-        await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+        await client.delete(
+            f"/v1/appointments/{appt_id}", headers=data["owner_headers"]
+        )
 
     # Appointment must remain SCHEDULED due to atomic rollback
     async with db_module.engine.connect() as conn:
@@ -1223,7 +1305,7 @@ async def test_cancel_appointment_when_schedule_is_cancelled_makes_no_offer(clie
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=5)
     slot_naive = slot_utc.replace(tzinfo=None)
     appt_id = await _occupy_slot_with_other_customer(
         org_id=data["org"]["id"],
@@ -1259,7 +1341,9 @@ async def test_cancel_appointment_when_schedule_is_cancelled_makes_no_offer(clie
             },
         )
 
-    cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+    cancel_resp = await client.delete(
+        f"/v1/appointments/{appt_id}", headers=data["owner_headers"]
+    )
     assert cancel_resp.status_code == 200
 
     async with db_module.engine.connect() as conn:
@@ -1271,13 +1355,15 @@ async def test_cancel_appointment_when_schedule_is_cancelled_makes_no_offer(clie
 
 
 @pytest.mark.asyncio
-async def test_concurrent_cancel_appointment_and_join_waitlist_never_leaves_in_queue_on_free_slot(client):
+async def test_concurrent_cancel_appointment_and_join_waitlist_never_leaves_in_queue_on_free_slot(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
     seeded = await _seed_waitlist_fixtures(data["org"]["id"])
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=5)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=5)
     slot_naive = slot_utc.replace(tzinfo=None)
     appt_id = await _occupy_slot_with_other_customer(
         org_id=data["org"]["id"],
@@ -1322,6 +1408,7 @@ async def test_concurrent_cancel_appointment_and_join_waitlist_never_leaves_in_q
         assert statuses == ["OFFERED"]
     else:
         assert statuses == []
+
 
 @pytest.mark.asyncio
 async def test_open_waitlist_offer_sets_viewed_at_once_and_preserves_on_reopen(client):
@@ -1368,7 +1455,7 @@ async def test_open_waitlist_offer_sets_viewed_at_once_and_preserves_on_reopen(c
     t1 = datetime(2026, 12, 27, 10, 5, 0)
 
     with patch.object(waitlist_service, "datetime") as mock_dt:
-        mock_dt.now.return_value = t0.replace(tzinfo=timezone.utc)
+        mock_dt.now.return_value = t0.replace(tzinfo=UTC)
         first_open = await client.post(
             f"/v1/waitlist/{entry_id}/open",
             headers=staff_headers,
@@ -1379,7 +1466,7 @@ async def test_open_waitlist_offer_sets_viewed_at_once_and_preserves_on_reopen(c
 
     # Second open at t1 (4 minutes later, zero sleep) preserves t0
     with patch.object(waitlist_service, "datetime") as mock_dt:
-        mock_dt.now.return_value = t1.replace(tzinfo=timezone.utc)
+        mock_dt.now.return_value = t1.replace(tzinfo=UTC)
         second_open = await client.post(
             f"/v1/waitlist/{entry_id}/open",
             headers=staff_headers,
@@ -1387,9 +1474,14 @@ async def test_open_waitlist_offer_sets_viewed_at_once_and_preserves_on_reopen(c
     assert second_open.status_code == 200
     assert second_open.json()["viewed_at"] == first_viewed_at
 
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("non_offered_status", ["IN_QUEUE", "CONFIRMED", "CANCELLED", "CLOSED"])
-async def test_open_waitlist_offer_non_offered_status_returns_409(client, non_offered_status):
+@pytest.mark.parametrize(
+    "non_offered_status", ["IN_QUEUE", "CONFIRMED", "CANCELLED", "CLOSED"]
+)
+async def test_open_waitlist_offer_non_offered_status_returns_409(
+    client, non_offered_status
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -1425,6 +1517,7 @@ async def test_open_waitlist_offer_non_offered_status_returns_409(client, non_of
         headers=data["owner_headers"],
     )
     assert open_resp.status_code == 409
+
 
 @pytest.mark.asyncio
 async def test_open_waitlist_offer_wrong_org_returns_404_and_root_returns_403(client):
@@ -1466,8 +1559,11 @@ async def test_open_waitlist_offer_wrong_org_returns_404_and_root_returns_403(cl
     )
     assert root_resp.status_code == 403
 
+
 @pytest.mark.asyncio
-async def test_open_waitlist_offer_expired_returns_409_and_does_not_set_viewed_at(client):
+async def test_open_waitlist_offer_expired_returns_409_and_does_not_set_viewed_at(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -1517,8 +1613,11 @@ async def test_open_waitlist_offer_expired_returns_409_and_does_not_set_viewed_a
         )
         assert viewed_q.scalar() is None
 
+
 @pytest.mark.asyncio
-async def test_decline_waitlist_offer_below_limit_returns_to_queue_with_cooldown(client):
+async def test_decline_waitlist_offer_below_limit_returns_to_queue_with_cooldown(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -1570,6 +1669,7 @@ async def test_decline_waitlist_offer_below_limit_returns_to_queue_with_cooldown
     assert body["next_offer_at"] is not None
     assert body["expires_at"] is None
     assert body["viewed_at"] is None
+
 
 @pytest.mark.asyncio
 async def test_decline_waitlist_offer_at_limit_cancels_and_offers_next_eligible(client):
@@ -1659,8 +1759,11 @@ async def test_decline_waitlist_offer_at_limit_cancels_and_offers_next_eligible(
     assert next_row["expires_at"] is not None
     assert "DECLINE" in actions
 
+
 @pytest.mark.asyncio
-async def test_decline_waitlist_offer_below_limit_also_offers_next_eligible_while_first_in_cooldown(client):
+async def test_decline_waitlist_offer_below_limit_also_offers_next_eligible_while_first_in_cooldown(
+    client,
+):
     """
     When entry_1 declines below max_attempts, entry_1 returns to IN_QUEUE with cooldown,
     so entry_2 (eligible now) immediately receives the offer.
@@ -1730,6 +1833,7 @@ async def test_decline_waitlist_offer_below_limit_also_offers_next_eligible_whil
         )
         assert next_status_q.scalar() == "OFFERED"
 
+
 @pytest.mark.asyncio
 async def test_decline_waitlist_offer_not_offered_or_expired_returns_409(client):
     root = await api_register_root(client)
@@ -1781,8 +1885,11 @@ async def test_decline_waitlist_offer_not_offered_or_expired_returns_409(client)
     )
     assert expired_resp.status_code == 409
 
+
 @pytest.mark.asyncio
-async def test_decline_waitlist_offer_wrong_org_returns_404_and_root_returns_403(client):
+async def test_decline_waitlist_offer_wrong_org_returns_404_and_root_returns_403(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     org_a = await setup_org_with_owner(client, root_headers)
@@ -1833,8 +1940,11 @@ async def test_decline_waitlist_offer_wrong_org_returns_404_and_root_returns_403
     )
     assert root_resp.status_code == 403
 
+
 @pytest.mark.asyncio
-async def test_confirm_waitlist_offer_creates_appointment_and_closes_other_entries(client):
+async def test_confirm_waitlist_offer_creates_appointment_and_closes_other_entries(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -1892,7 +2002,10 @@ async def test_confirm_waitlist_offer_creates_appointment_and_closes_other_entri
 
     confirm_resp = await client.post(
         f"/v1/waitlist/{entry_1_id}/confirm",
-        json={"procedure_id": seeded_1["procedure_id"], "notes": "Confirmed via waitlist"},
+        json={
+            "procedure_id": seeded_1["procedure_id"],
+            "notes": "Confirmed via waitlist",
+        },
         headers=staff_headers,
     )
     assert confirm_resp.status_code == 201, confirm_resp.text
@@ -1925,8 +2038,11 @@ async def test_confirm_waitlist_offer_creates_appointment_and_closes_other_entri
     assert e2_row["status"] == "CLOSED"
     assert e2_row["exit_reason"] == "SLOT_BOOKED"
 
+
 @pytest.mark.asyncio
-async def test_confirm_waitlist_offer_idempotent_retry_returns_200_and_422_if_appointment_cancelled(client):
+async def test_confirm_waitlist_offer_idempotent_retry_returns_200_and_422_if_appointment_cancelled(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -1999,6 +2115,7 @@ async def test_confirm_waitlist_offer_idempotent_retry_returns_200_and_422_if_ap
     )
     assert third_confirm.status_code == 422
 
+
 @pytest.mark.asyncio
 async def test_confirm_waitlist_offer_expired_booked_or_cancelled_slot_errors(client):
     root = await api_register_root(client)
@@ -2038,7 +2155,9 @@ async def test_confirm_waitlist_offer_expired_booked_or_cancelled_slot_errors(cl
             ),
             {"id": entry_id},
         )
-    exp_resp = await client.post(f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"])
+    exp_resp = await client.post(
+        f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"]
+    )
     assert exp_resp.status_code == 422
 
     # Valid offer, but slot already booked by another appointment -> 409
@@ -2053,12 +2172,17 @@ async def test_confirm_waitlist_offer_expired_booked_or_cancelled_slot_errors(cl
             ),
             {"id": entry_id},
         )
-    booked_resp = await client.post(f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"])
+    booked_resp = await client.post(
+        f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"]
+    )
     assert booked_resp.status_code == 409
 
     # Free appointment, add blackout -> 422 "Appointment cancelled"
     async with db_module.engine.begin() as conn:
-        await conn.execute(text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"), {"id": appt_id})
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appt_id},
+        )
         await conn.execute(
             text(
                 """
@@ -2068,7 +2192,9 @@ async def test_confirm_waitlist_offer_expired_booked_or_cancelled_slot_errors(cl
             ),
             {"prof_id": seeded["professional_id"]},
         )
-    cancelled_resp = await client.post(f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"])
+    cancelled_resp = await client.post(
+        f"/v1/waitlist/{entry_id}/confirm", json=payload, headers=data["owner_headers"]
+    )
     assert cancelled_resp.status_code == 422
     assert cancelled_resp.json()["detail"] == "Appointment cancelled."
 
@@ -2098,6 +2224,7 @@ async def test_confirm_waitlist_offer_expired_booked_or_cancelled_slot_errors(cl
         entry_row = entry_status_q.mappings().one()
         assert entry_row["status"] == "OFFERED"
         assert entry_row["exit_reason"] is None
+
 
 @pytest.mark.asyncio
 async def test_concurrent_confirm_and_expiration_only_one_wins_consistently(client):
@@ -2224,6 +2351,7 @@ async def test_concurrent_confirm_and_expiration_only_one_wins_consistently(clie
         assert final_status == "IN_QUEUE"
         assert appt_count == 0
 
+
 @pytest.mark.asyncio
 async def test_concurrent_decline_and_expiration_only_one_wins_consistently(client):
     """
@@ -2287,7 +2415,9 @@ async def test_concurrent_decline_and_expiration_only_one_wins_consistently(clie
         entry_id = int(
             (
                 await conn.execute(
-                    text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+                    text(
+                        "SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"
+                    ),
                     {"org_id": org_id},
                 )
             ).scalar()
@@ -2326,7 +2456,9 @@ async def test_concurrent_decline_and_expiration_only_one_wins_consistently(clie
         return_exceptions=True,
     )
 
-    assert not isinstance(expiration_rowcount, Exception), f"Unexpected expiration error: {expiration_rowcount}"
+    assert not isinstance(expiration_rowcount, Exception), (
+        f"Unexpected expiration error: {expiration_rowcount}"
+    )
 
     if isinstance(decline_outcome, waitlist_service.WaitlistRuleError):
         # Expiration won first; decline must be rejected with ENTRY_NOT_OFFERED
@@ -2334,30 +2466,39 @@ async def test_concurrent_decline_and_expiration_only_one_wins_consistently(clie
         assert expiration_rowcount == 1
     else:
         # Decline won first; expiration conditional UPDATE must affect 0 rows
-        assert not isinstance(decline_outcome, Exception), f"Unexpected decline error: {decline_outcome}"
+        assert not isinstance(decline_outcome, Exception), (
+            f"Unexpected decline error: {decline_outcome}"
+        )
         assert expiration_rowcount == 0
 
     # Verify final DB state: attempts == 1 (never 2), status == CANCELLED, exit_reason == MAX_ATTEMPTS_REACHED
     async with db_module.engine.connect() as conn:
         final_row = (
-            await conn.execute(
-                text(
-                    """
+            (
+                await conn.execute(
+                    text(
+                        """
                     SELECT status, attempts, exit_reason
                     FROM waitlist_entries
                     WHERE id = :id
                     """
-                ),
-                {"id": entry_id},
+                    ),
+                    {"id": entry_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
 
     assert final_row["status"] == "CANCELLED"
     assert int(final_row["attempts"]) == 1
     assert final_row["exit_reason"] == "MAX_ATTEMPTS_REACHED"
 
+
 @pytest.mark.asyncio
-async def test_expire_overdue_offers_handles_viewed_unviewed_active_and_idempotency(client):
+async def test_expire_overdue_offers_handles_viewed_unviewed_active_and_idempotency(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -2471,6 +2612,7 @@ async def test_expire_overdue_offers_handles_viewed_unviewed_active_and_idempote
 
     assert expire_audit_count == 2
 
+
 @pytest.mark.asyncio
 async def test_expire_overdue_offers_chains_offer_to_next_eligible_customer(client):
     """When an offer expires, the next eligible IN_QUEUE customer immediately gets OFFERED."""
@@ -2486,7 +2628,9 @@ async def test_expire_overdue_offers_chains_offer_to_next_eligible_customer(clie
 
     async with db_module.engine.begin() as conn:
         await conn.execute(
-            text("DELETE FROM waitlist_entries WHERE status = 'OFFERED' AND expires_at <= :now"),
+            text(
+                "DELETE FROM waitlist_entries WHERE status = 'OFFERED' AND expires_at <= :now"
+            ),
             {"now": now},
         )
         await conn.execute(
@@ -2563,8 +2707,11 @@ async def test_expire_overdue_offers_chains_offer_to_next_eligible_customer(clie
     assert offer_meta["source"] == "system"
     assert offer_meta["trigger"] == "offer_expired"
 
+
 @pytest.mark.asyncio
-async def test_blackout_approval_cancels_overlapping_active_entries_and_confirm_returns_422(client):
+async def test_blackout_approval_cancels_overlapping_active_entries_and_confirm_returns_422(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
@@ -2597,7 +2744,9 @@ async def test_blackout_approval_cancels_overlapping_active_entries_and_confirm_
             {"org_id": org_id, "name": unique_name("Proc")},
         )
         proc_q = await conn.execute(
-            text("SELECT id FROM procedures WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM procedures WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         procedure_id = proc_q.scalar()
@@ -2611,21 +2760,29 @@ async def test_blackout_approval_cancels_overlapping_active_entries_and_confirm_
                     VALUES (:org_id, :name, :email, '11999990000', TRUE)
                     """
                 ),
-                {"org_id": org_id, "name": unique_name(f"Cust{idx}"), "email": unique_email()},
+                {
+                    "org_id": org_id,
+                    "name": unique_name(f"Cust{idx}"),
+                    "email": unique_email(),
+                },
             )
             cq = await conn.execute(
-                text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+                text(
+                    "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+                ),
                 {"org_id": org_id},
             )
             customer_ids.append(cq.scalar())
 
-    base_day = (datetime.now(timezone.utc) + timedelta(days=10)).replace(
+    base_day = (datetime.now(UTC) + timedelta(days=10)).replace(
         hour=0, minute=0, second=0, microsecond=0, tzinfo=None
     )
-    slot_in_1 = base_day + timedelta(hours=9)   # inside [09:00, 12:00)
+    slot_in_1 = base_day + timedelta(hours=9)  # inside [09:00, 12:00)
     slot_in_2 = base_day + timedelta(hours=10)  # inside [09:00, 12:00)
     slot_in_3 = base_day + timedelta(hours=11)  # inside [09:00, 12:00)
-    slot_out = base_day + timedelta(hours=12)   # boundary end (outside half-open [start, end))
+    slot_out = base_day + timedelta(
+        hours=12
+    )  # boundary end (outside half-open [start, end))
 
     # Seed entries in multiple states inside and outside window:
     # IN_QUEUE eligible inside window -> becomes CANCELLED / SCHEDULE_CANCELLED
@@ -2670,7 +2827,9 @@ async def test_blackout_approval_cancels_overlapping_active_entries_and_confirm_
             },
         )
         entries_q = await conn.execute(
-            text("SELECT id, customer_id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id ASC"),
+            text(
+                "SELECT id, customer_id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id ASC"
+            ),
             {"org_id": org_id},
         )
         entry_by_cust = {r["customer_id"]: r["id"] for r in entries_q.mappings().all()}
@@ -2686,7 +2845,9 @@ async def test_blackout_approval_cancels_overlapping_active_entries_and_confirm_
         headers=data["owner_headers"],
     )
     assert create_bo_resp.status_code == 201
-    blackout_id = int(create_bo_resp.json()["message"].split("BlackoutID = ")[1].rstrip("."))
+    blackout_id = int(
+        create_bo_resp.json()["message"].split("BlackoutID = ")[1].rstrip(".")
+    )
 
     async with db_module.engine.connect() as conn:
         pending_check = await conn.execute(
@@ -2772,7 +2933,7 @@ async def test_blackout_rejection_does_not_alter_waitlist_entries(client):
     prof_id = int(prof_resp.json()["message"].split("PfID = ")[1].split(",")[0])
     seeded = await _seed_waitlist_fixtures(org_id)
 
-    slot_start = (datetime.now(timezone.utc) + timedelta(days=12)).replace(
+    slot_start = (datetime.now(UTC) + timedelta(days=12)).replace(
         hour=14, minute=0, second=0, microsecond=0, tzinfo=None
     )
     async with db_module.engine.begin() as conn:
@@ -2794,7 +2955,9 @@ async def test_blackout_rejection_does_not_alter_waitlist_entries(client):
             },
         )
         eq = await conn.execute(
-            text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         entry_id = eq.scalar()
@@ -2823,6 +2986,7 @@ async def test_blackout_rejection_does_not_alter_waitlist_entries(client):
         )
         assert status_q.scalar() == "IN_QUEUE"
 
+
 @pytest.mark.asyncio
 async def test_approve_already_accepted_or_rejected_blackout_guards(client):
     root = await api_register_root(client)
@@ -2844,7 +3008,7 @@ async def test_approve_already_accepted_or_rejected_blackout_guards(client):
     prof_id = int(prof_resp.json()["message"].split("PfID = ")[1].split(",")[0])
     seeded = await _seed_waitlist_fixtures(org_id)
 
-    day_1 = (datetime.now(timezone.utc) + timedelta(days=15)).replace(
+    day_1 = (datetime.now(UTC) + timedelta(days=15)).replace(
         hour=10, minute=0, second=0, microsecond=0, tzinfo=None
     )
     day_2 = day_1 + timedelta(days=1)
@@ -2870,7 +3034,9 @@ async def test_approve_already_accepted_or_rejected_blackout_guards(client):
             },
         )
         offered_q = await conn.execute(
-            text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         offered_entry_id = offered_q.scalar()
@@ -2887,11 +3053,15 @@ async def test_approve_already_accepted_or_rejected_blackout_guards(client):
     )
     bo1_id = int(bo1_resp.json()["message"].split("BlackoutID = ")[1].rstrip("."))
 
-    app1 = await client.post(f"/v1/blackouts/{bo1_id}/approve", headers=data["owner_headers"])
+    app1 = await client.post(
+        f"/v1/blackouts/{bo1_id}/approve", headers=data["owner_headers"]
+    )
     assert app1.status_code == 200
 
     # Approve blackout 1 again -> 200 idempotent, NO duplicate audit logs
-    app1_repeat = await client.post(f"/v1/blackouts/{bo1_id}/approve", headers=data["owner_headers"])
+    app1_repeat = await client.post(
+        f"/v1/blackouts/{bo1_id}/approve", headers=data["owner_headers"]
+    )
     assert app1_repeat.status_code == 200
 
     async with db_module.engine.connect() as conn:
@@ -2929,7 +3099,9 @@ async def test_approve_already_accepted_or_rejected_blackout_guards(client):
     )
     bo2_id = int(bo2_resp.json()["message"].split("BlackoutID = ")[1].rstrip("."))
 
-    rej2 = await client.post(f"/v1/blackouts/{bo2_id}/reject", headers=data["owner_headers"])
+    rej2 = await client.post(
+        f"/v1/blackouts/{bo2_id}/reject", headers=data["owner_headers"]
+    )
     assert rej2.status_code == 200
 
     async with db_module.engine.begin() as conn:
@@ -2951,12 +3123,16 @@ async def test_approve_already_accepted_or_rejected_blackout_guards(client):
             },
         )
         in_queue_q = await conn.execute(
-            text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         in_queue_id = in_queue_q.scalar()
 
-    app2_after_reject = await client.post(f"/v1/blackouts/{bo2_id}/approve", headers=data["owner_headers"])
+    app2_after_reject = await client.post(
+        f"/v1/blackouts/{bo2_id}/approve", headers=data["owner_headers"]
+    )
     assert app2_after_reject.status_code == 409
 
     async with db_module.engine.connect() as conn:
@@ -2966,12 +3142,16 @@ async def test_approve_already_accepted_or_rejected_blackout_guards(client):
         )
         assert status_q.scalar() == "IN_QUEUE"
 
+
 # ==========================================
 # Panel Read & Notice Routes
 # ==========================================
 
+
 @pytest.mark.asyncio
-async def test_panel_pending_offers_filters_expired_and_other_org_and_computes_remaining(client):
+async def test_panel_pending_offers_filters_expired_and_other_org_and_computes_remaining(
+    client,
+):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     org_a = await setup_org_with_owner(client, root_headers)
@@ -3020,7 +3200,7 @@ async def test_panel_pending_offers_filters_expired_and_other_org_and_computes_r
         )
 
     with patch.object(waitlist_service, "datetime") as mock_dt:
-        mock_dt.now.return_value = fixed_now.replace(tzinfo=timezone.utc)
+        mock_dt.now.return_value = fixed_now.replace(tzinfo=UTC)
         resp = await client.get("/v1/waitlist/offers", headers=org_a["owner_headers"])
 
     assert resp.status_code == 200
@@ -3072,11 +3252,13 @@ async def test_panel_open_queues_tracks_cooldown_and_reorders_after_decline(clie
 
     # Put customer 1 in cooldown and check queue positions:
     # customer 1 stays position=1 with in_cooldown=True; customer 2 is position=2 with in_cooldown=False
-    now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+    now_utc = datetime.now(UTC).replace(microsecond=0)
     now_naive = now_utc.replace(tzinfo=None)
     async with db_module.engine.begin() as conn:
         await conn.execute(
-            text("UPDATE waitlist_entries SET joined_at = :j1, next_offer_at = :cd WHERE id = :id1"),
+            text(
+                "UPDATE waitlist_entries SET joined_at = :j1, next_offer_at = :cd WHERE id = :id1"
+            ),
             {
                 "j1": now_naive - timedelta(minutes=20),
                 "cd": now_naive + timedelta(minutes=5),
@@ -3133,7 +3315,9 @@ async def test_panel_notices_pagination_filtering_and_idempotent_notify(client):
     org_b = await setup_org_with_owner(client, root_headers)
 
     staff_a = await api_create_staff(client, org_a["owner_headers"], org_a["org"]["id"])
-    staff_a_headers = await api_login_headers(client, staff_a["email"], staff_a["password"])
+    staff_a_headers = await api_login_headers(
+        client, staff_a["email"], staff_a["password"]
+    )
 
     seeded_a = await _seed_waitlist_fixtures(org_a["org"]["id"])
     slot = datetime(2026, 12, 31, 17, 0, 0)
@@ -3170,7 +3354,9 @@ async def test_panel_notices_pagination_filtering_and_idempotent_notify(client):
             },
         )
         rows_q = await conn.execute(
-            text("SELECT id, status, exit_reason FROM waitlist_entries WHERE org_id = :org_a ORDER BY id ASC"),
+            text(
+                "SELECT id, status, exit_reason FROM waitlist_entries WHERE org_id = :org_a ORDER BY id ASC"
+            ),
             {"org_a": org_a["org"]["id"]},
         )
         seeded_rows = [dict(r) for r in rows_q.mappings().all()]
@@ -3180,8 +3366,12 @@ async def test_panel_notices_pagination_filtering_and_idempotent_notify(client):
     in_queue_id = seeded_rows[4]["id"]
 
     # Paginated fetch: page 1 (limit=2, offset=0) and page 2 (limit=2, offset=2)
-    page_1 = await client.get("/v1/waitlist/notices?limit=2&offset=0", headers=staff_a_headers)
-    page_2 = await client.get("/v1/waitlist/notices?limit=2&offset=2", headers=staff_a_headers)
+    page_1 = await client.get(
+        "/v1/waitlist/notices?limit=2&offset=0", headers=staff_a_headers
+    )
+    page_2 = await client.get(
+        "/v1/waitlist/notices?limit=2&offset=2", headers=staff_a_headers
+    )
 
     assert page_1.status_code == 200
     assert page_2.status_code == 200
@@ -3190,12 +3380,16 @@ async def test_panel_notices_pagination_filtering_and_idempotent_notify(client):
 
     assert body_1["total"] == 3
     assert body_2["total"] == 3
-    fetched_ids = [i["id"] for i in body_1["items"]] + [i["id"] for i in body_2["items"]]
+    fetched_ids = [i["id"] for i in body_1["items"]] + [
+        i["id"] for i in body_2["items"]
+    ]
     assert fetched_ids == notifiable_ids
     assert removed_id not in fetched_ids
 
     # Notify on IN_QUEUE returns 409 and does not set notified_at
-    bad_notify = await client.post(f"/v1/waitlist/{in_queue_id}/notify", headers=staff_a_headers)
+    bad_notify = await client.post(
+        f"/v1/waitlist/{in_queue_id}/notify", headers=staff_a_headers
+    )
     assert bad_notify.status_code == 409
 
     # Notify by wrong org returns 404; notify by ROOT returns 403
@@ -3216,7 +3410,7 @@ async def test_panel_notices_pagination_filtering_and_idempotent_notify(client):
     t1 = datetime(2026, 12, 31, 12, 10, 0)
 
     with patch.object(waitlist_service, "datetime") as mock_dt:
-        mock_dt.now.return_value = t0.replace(tzinfo=timezone.utc)
+        mock_dt.now.return_value = t0.replace(tzinfo=UTC)
         first_notify = await client.post(
             f"/v1/waitlist/{notifiable_ids[0]}/notify",
             headers=staff_a_headers,
@@ -3227,7 +3421,7 @@ async def test_panel_notices_pagination_filtering_and_idempotent_notify(client):
     assert first_notified_at == t0.isoformat()
 
     with patch.object(waitlist_service, "datetime") as mock_dt:
-        mock_dt.now.return_value = t1.replace(tzinfo=timezone.utc)
+        mock_dt.now.return_value = t1.replace(tzinfo=UTC)
         second_notify = await client.post(
             f"/v1/waitlist/{notifiable_ids[0]}/notify",
             headers=staff_a_headers,
@@ -3240,8 +3434,11 @@ async def test_panel_notices_pagination_filtering_and_idempotent_notify(client):
     assert after_list.json()["total"] == 2
     assert [i["id"] for i in after_list.json()["items"]] == notifiable_ids[1:]
 
+
 @pytest.mark.asyncio
-async def test_panel_get_endpoints_enforce_permissions_tenant_isolation_and_professional_filter(client):
+async def test_panel_get_endpoints_enforce_permissions_tenant_isolation_and_professional_filter(
+    client,
+):
     """
     Verifies for GET /v1/waitlist/offers, /queues, and /notices:
     - ROOT receives 403 on all three read endpoints.
@@ -3254,7 +3451,11 @@ async def test_panel_get_endpoints_enforce_permissions_tenant_isolation_and_prof
     org_b = await setup_org_with_owner(client, root_headers)
 
     # ROOT receives 403 on all 3 GET endpoints
-    for endpoint in ("/v1/waitlist/offers", "/v1/waitlist/queues", "/v1/waitlist/notices"):
+    for endpoint in (
+        "/v1/waitlist/offers",
+        "/v1/waitlist/queues",
+        "/v1/waitlist/notices",
+    ):
         root_resp = await client.get(endpoint, headers=root_headers)
         assert root_resp.status_code == 403
 
@@ -3303,8 +3504,10 @@ async def test_panel_get_endpoints_enforce_permissions_tenant_isolation_and_prof
 
     # Filter `professional_id` on /offers
     with patch.object(waitlist_service, "datetime") as mock_dt:
-        mock_dt.now.return_value = fixed_now.replace(tzinfo=timezone.utc)
-        offers_all = await client.get("/v1/waitlist/offers", headers=org_a["owner_headers"])
+        mock_dt.now.return_value = fixed_now.replace(tzinfo=UTC)
+        offers_all = await client.get(
+            "/v1/waitlist/offers", headers=org_a["owner_headers"]
+        )
         offers_p1 = await client.get(
             f"/v1/waitlist/offers?professional_id={seeded_a1['professional_id']}",
             headers=org_a["owner_headers"],
@@ -3315,7 +3518,9 @@ async def test_panel_get_endpoints_enforce_permissions_tenant_isolation_and_prof
     assert offers_p1.json()[0]["professional_id"] == seeded_a1["professional_id"]
 
     # Tenant isolation + `professional_id` filter on /queues
-    queues_all_a = await client.get("/v1/waitlist/queues", headers=org_a["owner_headers"])
+    queues_all_a = await client.get(
+        "/v1/waitlist/queues", headers=org_a["owner_headers"]
+    )
     queues_p2_a = await client.get(
         f"/v1/waitlist/queues?professional_id={seeded_a2['professional_id']}",
         headers=org_a["owner_headers"],
@@ -3332,9 +3537,11 @@ async def test_panel_get_endpoints_enforce_permissions_tenant_isolation_and_prof
     assert notices_a.json()["total"] == 1
     assert notices_a.json()["items"][0]["org_id"] == org_a["org"]["id"]
 
+
 # ==========================================
 # Tests for Audit Trail Verification
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_audit_logs_for_remove_decline_with_chain_and_confirm(client):
@@ -3389,7 +3596,10 @@ async def test_audit_logs_for_remove_decline_with_chain_and_confirm(client):
 
     # Free slot and set e1 to OFFERED
     async with db_module.engine.begin() as conn:
-        await conn.execute(text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"), {"id": appt_id})
+        await conn.execute(
+            text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+            {"id": appt_id},
+        )
         await conn.execute(
             text(
                 """
@@ -3465,9 +3675,11 @@ async def test_audit_logs_for_remove_decline_with_chain_and_confirm(client):
     assert appt_create_log is not None
     assert appt_create_log["actor_user_id"] == staff_id
 
+
 # ==========================================
 # End-to-End & Concurrency Tests
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(client):
@@ -3489,7 +3701,7 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
     seeded_b = await _seed_waitlist_fixtures(org_id)
     seeded_c = await _seed_waitlist_fixtures(org_id)
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=20)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=20)
     slot_naive = slot_utc.replace(tzinfo=None)
 
     appt_id = await _occupy_slot_with_other_customer(
@@ -3523,7 +3735,9 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
     id_a, id_b, id_c = entry_ids
 
     # Cancel the initial appointment so A receives an offer.
-    cancel_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=data["owner_headers"])
+    cancel_resp = await client.delete(
+        f"/v1/appointments/{appt_id}", headers=data["owner_headers"]
+    )
     assert cancel_resp.status_code == 200
 
     async with db_module.engine.connect() as conn:
@@ -3551,7 +3765,7 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
     assert exp_summary["offers_sent"] == 1
 
     # Advance B's new offer expiration to current real UTC+15m so confirmation succeeds.
-    future_exp = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=15)
+    future_exp = datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=15)
     async with db_module.engine.begin() as conn:
         await conn.execute(
             text("UPDATE waitlist_entries SET expires_at = :future WHERE id = :id"),
@@ -3560,7 +3774,9 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
 
     async with db_module.engine.connect() as conn:
         st2_q = await conn.execute(
-            text("SELECT id, status, unseen_expirations FROM waitlist_entries WHERE id IN (:a, :b, :c)"),
+            text(
+                "SELECT id, status, unseen_expirations FROM waitlist_entries WHERE id IN (:a, :b, :c)"
+            ),
             {"a": id_a, "b": id_b, "c": id_c},
         )
         rows_step2 = {r["id"]: dict(r) for r in st2_q.mappings().all()}
@@ -3579,7 +3795,9 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
 
     async with db_module.engine.connect() as conn:
         final_q = await conn.execute(
-            text("SELECT id, status, exit_reason FROM waitlist_entries WHERE id IN (:a, :b, :c)"),
+            text(
+                "SELECT id, status, exit_reason FROM waitlist_entries WHERE id IN (:a, :b, :c)"
+            ),
             {"a": id_a, "b": id_b, "c": id_c},
         )
         final_rows = {r["id"]: dict(r) for r in final_q.mappings().all()}
@@ -3611,7 +3829,10 @@ async def test_e2e_full_waitlist_lifecycle_cancel_expire_reoffer_and_confirm(cli
     assert final_rows[id_c]["status"] == "CLOSED"
     assert final_rows[id_c]["exit_reason"] == "SLOT_BOOKED"
     assert b_appt_count == 1
-    assert resolve_slot_status(list(final_rows.values()), has_appointment=True) == SlotState.CONFIRMED
+    assert (
+        resolve_slot_status(list(final_rows.values()), has_appointment=True)
+        == SlotState.CONFIRMED
+    )
 
 
 @pytest.mark.asyncio
@@ -3628,7 +3849,7 @@ async def test_same_customer_in_two_different_slots_operates_independently(clien
 
     seeded = await _seed_waitlist_fixtures(org_id)
 
-    slot_1_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=21)
+    slot_1_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=21)
     slot_2_utc = slot_1_utc + timedelta(hours=2)
 
     appt_1_id = await _occupy_slot_with_other_customer(
@@ -3669,12 +3890,16 @@ async def test_same_customer_in_two_different_slots_operates_independently(clien
     entry_2_id = w2.json()["id"]
 
     # Cancel appointment 1 -> only entry 1 becomes OFFERED; entry 2 stays IN_QUEUE
-    c1 = await client.delete(f"/v1/appointments/{appt_1_id}", headers=data["owner_headers"])
+    c1 = await client.delete(
+        f"/v1/appointments/{appt_1_id}", headers=data["owner_headers"]
+    )
     assert c1.status_code == 200
 
     async with db_module.engine.connect() as conn:
         q1 = await conn.execute(
-            text("SELECT id, status, expires_at FROM waitlist_entries WHERE id IN (:e1, :e2)"),
+            text(
+                "SELECT id, status, expires_at FROM waitlist_entries WHERE id IN (:e1, :e2)"
+            ),
             {"e1": entry_1_id, "e2": entry_2_id},
         )
         after_c1 = {r["id"]: dict(r) for r in q1.mappings().all()}
@@ -3684,12 +3909,16 @@ async def test_same_customer_in_two_different_slots_operates_independently(clien
     entry_1_original_expires = after_c1[entry_1_id]["expires_at"]
 
     # Cancel appointment 2 -> entry 2 becomes OFFERED; entry 1 remains untouched
-    c2 = await client.delete(f"/v1/appointments/{appt_2_id}", headers=data["owner_headers"])
+    c2 = await client.delete(
+        f"/v1/appointments/{appt_2_id}", headers=data["owner_headers"]
+    )
     assert c2.status_code == 200
 
     async with db_module.engine.connect() as conn:
         q2 = await conn.execute(
-            text("SELECT id, status, expires_at FROM waitlist_entries WHERE id IN (:e1, :e2)"),
+            text(
+                "SELECT id, status, expires_at FROM waitlist_entries WHERE id IN (:e1, :e2)"
+            ),
             {"e1": entry_1_id, "e2": entry_2_id},
         )
         after_c2 = {r["id"]: dict(r) for r in q2.mappings().all()}
@@ -3719,11 +3948,9 @@ async def test_second_active_appointment_on_same_slot_returns_409(client):
     seeded_1 = await _seed_waitlist_fixtures(org_id)
     seeded_2 = await _seed_waitlist_fixtures(org_id)
 
-    slot_utc = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0)
-        + timedelta(days=22)
-    )
+    slot_utc = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0
+    ) + timedelta(days=22)
     slot_naive = slot_utc.replace(tzinfo=None)
     weekday_num = slot_utc.weekday() + 1
 
@@ -3806,7 +4033,9 @@ async def test_second_active_appointment_on_same_slot_returns_409(client):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_appointment_cancellation_and_offer_decline_single_active_offer(client):
+async def test_concurrent_appointment_cancellation_and_offer_decline_single_active_offer(
+    client,
+):
     """
     Realistic race: An active OFFERED entry (customer 1) is declined at the
     exact same moment an appointment on the same slot is cancelled, with customer 2 and
@@ -3822,7 +4051,7 @@ async def test_concurrent_appointment_cancellation_and_offer_decline_single_acti
     seeded_2 = await _seed_waitlist_fixtures(org_id)
     seeded_3 = await _seed_waitlist_fixtures(org_id)
 
-    slot_utc = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=23)
+    slot_utc = datetime.now(UTC).replace(microsecond=0) + timedelta(days=23)
     slot_naive = slot_utc.replace(tzinfo=None)
 
     appt_id = await _occupy_slot_with_other_customer(
@@ -3894,8 +4123,11 @@ async def test_concurrent_appointment_cancellation_and_offer_decline_single_acti
     else:
         assert offered_count <= 1
 
+
 @pytest.mark.asyncio
-async def test_unviewed_expiration_at_limit_cancels_with_max_unviewed_reached_and_frees_slot(client):
+async def test_unviewed_expiration_at_limit_cancels_with_max_unviewed_reached_and_frees_slot(
+    client,
+):
     """
     An OFFERED entry with viewed_at=None and unseen_expirations == max_attempts - 1
     expires -> transitions to CANCELLED with exit_reason='MAX_UNVIEWED_REACHED',
@@ -3935,7 +4167,9 @@ async def test_unviewed_expiration_at_limit_cancels_with_max_unviewed_reached_an
             },
         )
         eq = await conn.execute(
-            text("SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"),
+            text(
+                "SELECT id FROM waitlist_entries WHERE org_id = :org_id ORDER BY id DESC LIMIT 1"
+            ),
             {"org_id": org_id},
         )
         entry_id = eq.scalar()

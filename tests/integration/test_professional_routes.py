@@ -1,4 +1,4 @@
-﻿"""
+"""
 Integration tests for /v1/professionals routes.
 
 Golden Rule for routes that use engine.begin() + internal search_*():
@@ -7,7 +7,7 @@ Golden Rule for routes that use engine.begin() + internal search_*():
     avoiding the double-connection conflict (AttributeError: 'copy').
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -41,7 +41,10 @@ async def search_professional_as_dict(id: int):
 # HELPERS
 # ==========================================
 
-async def api_create_professional(client, owner_headers: dict, org_id: int, owner_user_id: int) -> dict:
+
+async def api_create_professional(
+    client, owner_headers: dict, org_id: int, owner_user_id: int
+) -> dict:
     """Helper to create a professional under an org."""
     payload = {
         "organization_id": org_id,
@@ -63,19 +66,24 @@ async def api_create_professional(client, owner_headers: dict, org_id: int, owne
 # POST /v1/professionals
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_professional_as_owner_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
 
-    response = await client.post("/v1/professionals", json={
-        "organization_id": data["org"]["id"],
-        "user_id": data["owner"]["id"],
-        "name": unique_name("Pro"),
-        "buffer_time_minutes": 10,
-        "is_active": True,
-    }, headers=data["owner_headers"])
+    response = await client.post(
+        "/v1/professionals",
+        json={
+            "organization_id": data["org"]["id"],
+            "user_id": data["owner"]["id"],
+            "name": unique_name("Pro"),
+            "buffer_time_minutes": 10,
+            "is_active": True,
+        },
+        headers=data["owner_headers"],
+    )
     assert response.status_code == 201
     assert "PfID" in response.json()["message"]
 
@@ -87,25 +95,32 @@ async def test_create_professional_as_root_success(client):
     org = await api_create_org(client, root_headers)
     owner = await api_create_owner(client, root_headers, org["id"])
 
-    response = await client.post("/v1/professionals", json={
-        "organization_id": org["id"],
-        "user_id": owner["id"],
-        "name": unique_name("Pro Root"),
-        "buffer_time_minutes": 5,
-        "is_active": True,
-    }, headers=root_headers)
+    response = await client.post(
+        "/v1/professionals",
+        json={
+            "organization_id": org["id"],
+            "user_id": owner["id"],
+            "name": unique_name("Pro Root"),
+            "buffer_time_minutes": 5,
+            "is_active": True,
+        },
+        headers=root_headers,
+    )
     assert response.status_code == 201
 
 
 @pytest.mark.asyncio
 async def test_create_professional_no_token_returns_401(client):
-    response = await client.post("/v1/professionals", json={
-        "organization_id": 1,
-        "user_id": 1,
-        "name": "Ghost Pro",
-        "buffer_time_minutes": 0,
-        "is_active": True,
-    })
+    response = await client.post(
+        "/v1/professionals",
+        json={
+            "organization_id": 1,
+            "user_id": 1,
+            "name": "Ghost Pro",
+            "buffer_time_minutes": 0,
+            "is_active": True,
+        },
+    )
     assert response.status_code == 401
 
 
@@ -117,19 +132,24 @@ async def test_create_professional_wrong_org_returns_403(client):
     data_a = await setup_org_with_owner(client, root_headers)
     org_b = await api_create_org(client, root_headers)
 
-    response = await client.post("/v1/professionals", json={
-        "organization_id": org_b["id"],
-        "user_id": data_a["owner"]["id"],
-        "name": unique_name("Intruder"),
-        "buffer_time_minutes": 0,
-        "is_active": True,
-    }, headers=data_a["owner_headers"])
+    response = await client.post(
+        "/v1/professionals",
+        json={
+            "organization_id": org_b["id"],
+            "user_id": data_a["owner"]["id"],
+            "name": unique_name("Intruder"),
+            "buffer_time_minutes": 0,
+            "is_active": True,
+        },
+        headers=data_a["owner_headers"],
+    )
     assert response.status_code == 403
 
 
 # ==========================================
 # GET /v1/professionals  (list by org)
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_get_professionals_as_owner_success(client):
@@ -139,7 +159,7 @@ async def test_get_professionals_as_owner_success(client):
 
     response = await client.get(
         f"/v1/professionals?organization_id={data['org']['id']}",
-        headers=data["owner_headers"]
+        headers=data["owner_headers"],
     )
     assert response.status_code == 200
     assert isinstance(response.json(), list)
@@ -161,7 +181,7 @@ async def test_get_professionals_wrong_org_returns_403(client):
 
     response = await client.get(
         f"/v1/professionals?organization_id={org_b['id']}",
-        headers=data_a["owner_headers"]
+        headers=data_a["owner_headers"],
     )
     assert response.status_code == 403
 
@@ -169,6 +189,7 @@ async def test_get_professionals_wrong_org_returns_403(client):
 # ==========================================
 # GET /v1/professionals/all  (root-only)
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_get_all_professionals_as_root_success(client):
@@ -194,14 +215,21 @@ async def test_get_all_professionals_as_owner_returns_403(client):
 # GET /v1/professionals/{id}  (public)
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_professional_by_id_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.get(f"/v1/professionals/{prof['id']}")
 
     assert response.status_code == 200
@@ -221,18 +249,25 @@ async def test_get_professional_by_id_not_found_returns_404(client):
 # PATCH /v1/professionals/{id}
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_update_professional_as_owner_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.patch(
             f"/v1/professionals/{prof['id']}",
             json={"name": unique_name("Updated Pro")},
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
     assert response.status_code == 200
 
@@ -243,9 +278,7 @@ async def test_update_professional_not_found_returns_404(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
 
     response = await client.patch(
-        "/v1/professionals/99999",
-        json={"name": "Ghost"},
-        headers=root_headers
+        "/v1/professionals/99999", json={"name": "Ghost"}, headers=root_headers
     )
     assert response.status_code == 404
 
@@ -263,13 +296,19 @@ async def test_update_professional_wrong_org_returns_403(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data_a = await setup_org_with_owner(client, root_headers)
     data_b = await setup_org_with_owner(client, root_headers)
-    prof_b = await api_create_professional(client, data_b["owner_headers"], data_b["org"]["id"], data_b["owner"]["id"])
+    prof_b = await api_create_professional(
+        client, data_b["owner_headers"], data_b["org"]["id"], data_b["owner"]["id"]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.patch(
             f"/v1/professionals/{prof_b['id']}",
             json={"name": "Hijacked"},
-            headers=data_a["owner_headers"]
+            headers=data_a["owner_headers"],
         )
     assert response.status_code == 403
 
@@ -278,17 +317,23 @@ async def test_update_professional_wrong_org_returns_403(client):
 # DELETE /v1/professionals/{id}
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_delete_professional_as_owner_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.delete(
-            f"/v1/professionals/{prof['id']}",
-            headers=data["owner_headers"]
+            f"/v1/professionals/{prof['id']}", headers=data["owner_headers"]
         )
     assert response.status_code == 200
     assert "deactivated" in response.json()["message"]
@@ -313,14 +358,21 @@ async def test_delete_professional_no_token_returns_401(client):
 # POST /v1/professionals/{id}/working-hours
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_working_hour_as_owner_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.post(
             f"/v1/professionals/{prof['id']}/working-hours",
             json={
@@ -329,7 +381,7 @@ async def test_create_working_hour_as_owner_success(client):
                 "end_time": "17:00:00",
                 "is_active": True,
             },
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
     assert response.status_code in (200, 201)
 
@@ -340,7 +392,9 @@ async def test_create_working_hour_duplicate_weekday_returns_409(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
     wh_payload = {
         "weekday": 2,
@@ -349,12 +403,16 @@ async def test_create_working_hour_duplicate_weekday_returns_409(client):
         "is_active": True,
     }
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         # First creation
         resp1 = await client.post(
             f"/v1/professionals/{prof['id']}/working-hours",
             json=wh_payload,
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
         assert resp1.status_code in (200, 201)
 
@@ -362,7 +420,7 @@ async def test_create_working_hour_duplicate_weekday_returns_409(client):
         resp2 = await client.post(
             f"/v1/professionals/{prof['id']}/working-hours",
             json=wh_payload,
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
     assert resp2.status_code == 409
 
@@ -372,7 +430,9 @@ async def test_create_working_hour_closed_organization_weekday_returns_422(clien
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
     settings_response = await client.patch(
         f"/v1/organizations/{data['org']['id']}/settings",
@@ -381,10 +441,19 @@ async def test_create_working_hour_closed_organization_weekday_returns_422(clien
     )
     assert settings_response.status_code == 200
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.post(
             f"/v1/professionals/{prof['id']}/working-hours",
-            json={"weekday": 2, "start_time": "09:00:00", "end_time": "17:00:00", "is_active": True},
+            json={
+                "weekday": 2,
+                "start_time": "09:00:00",
+                "end_time": "17:00:00",
+                "is_active": True,
+            },
             headers=data["owner_headers"],
         )
 
@@ -397,7 +466,9 @@ async def test_update_working_hour_closed_organization_weekday_returns_422(clien
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
     settings_response = await client.patch(
         f"/v1/organizations/{data['org']['id']}/settings",
@@ -406,16 +477,31 @@ async def test_update_working_hour_closed_organization_weekday_returns_422(clien
     )
     assert settings_response.status_code == 200
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         create_response = await client.post(
             f"/v1/professionals/{prof['id']}/working-hours",
-            json={"weekday": 1, "start_time": "09:00:00", "end_time": "17:00:00", "is_active": True},
+            json={
+                "weekday": 1,
+                "start_time": "09:00:00",
+                "end_time": "17:00:00",
+                "is_active": True,
+            },
             headers=data["owner_headers"],
         )
     assert create_response.status_code in (200, 201)
-    working_hour_id = int(create_response.json()["message"].split("WkID = ")[1].split(",")[0])
+    working_hour_id = int(
+        create_response.json()["message"].split("WkID = ")[1].split(",")[0]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.patch(
             f"/v1/professionals/{prof['id']}/working-hours/{working_hour_id}",
             json={"weekday": 2},
@@ -430,7 +516,12 @@ async def test_update_working_hour_closed_organization_weekday_returns_422(clien
 async def test_create_working_hour_no_token_returns_401(client):
     response = await client.post(
         "/v1/professionals/1/working-hours",
-        json={"weekday": 1, "start_time": "09:00:00", "end_time": "17:00:00", "is_active": True}
+        json={
+            "weekday": 1,
+            "start_time": "09:00:00",
+            "end_time": "17:00:00",
+            "is_active": True,
+        },
     )
     assert response.status_code == 401
 
@@ -439,14 +530,21 @@ async def test_create_working_hour_no_token_returns_401(client):
 # GET /v1/professionals/{professional_id}/working-hours  (public)
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_working_hours_by_professional_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.get(f"/v1/professionals/{prof['id']}/working-hours")
 
     assert response.status_code == 200
@@ -463,18 +561,25 @@ async def test_get_working_hours_professional_not_found_returns_404(client):
 # POST /v1/professionals/{id}/blackouts
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_blackout_as_professional_owner_success(client):
     """The professional's own user_id must match the token user_id."""
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    future_start = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S")
-    future_end = (datetime.now(timezone.utc) + timedelta(days=6)).strftime("%Y-%m-%dT%H:%M:%S")
+    future_start = (datetime.now(UTC) + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S")
+    future_end = (datetime.now(UTC) + timedelta(days=6)).strftime("%Y-%m-%dT%H:%M:%S")
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.post(
             f"/v1/professionals/{prof['id']}/blackouts",
             json={
@@ -482,7 +587,7 @@ async def test_create_blackout_as_professional_owner_success(client):
                 "end_at": future_end,
                 "reason": "Vacation",
             },
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
     assert response.status_code == 201
 
@@ -493,12 +598,18 @@ async def test_create_blackout_past_date_returns_422(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    past_start = (datetime.now(timezone.utc) - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%S")
-    past_end = (datetime.now(timezone.utc) - timedelta(days=9)).strftime("%Y-%m-%dT%H:%M:%S")
+    past_start = (datetime.now(UTC) - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%S")
+    past_end = (datetime.now(UTC) - timedelta(days=9)).strftime("%Y-%m-%dT%H:%M:%S")
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.post(
             f"/v1/professionals/{prof['id']}/blackouts",
             json={
@@ -506,7 +617,7 @@ async def test_create_blackout_past_date_returns_422(client):
                 "end_at": past_end,
                 "reason": "Past",
             },
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
     assert response.status_code == 422
 
@@ -519,17 +630,23 @@ async def test_create_blackout_wrong_user_returns_403(client):
     data_a = await setup_org_with_owner(client, root_headers)
     data_b = await setup_org_with_owner(client, root_headers)
     # Create professional belonging to owner_a
-    prof_a = await api_create_professional(client, data_a["owner_headers"], data_a["org"]["id"], data_a["owner"]["id"])
+    prof_a = await api_create_professional(
+        client, data_a["owner_headers"], data_a["org"]["id"], data_a["owner"]["id"]
+    )
 
-    future_start = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S")
-    future_end = (datetime.now(timezone.utc) + timedelta(days=6)).strftime("%Y-%m-%dT%H:%M:%S")
+    future_start = (datetime.now(UTC) + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S")
+    future_end = (datetime.now(UTC) + timedelta(days=6)).strftime("%Y-%m-%dT%H:%M:%S")
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         # owner_b tries to create a blackout for owner_a's professional
         response = await client.post(
             f"/v1/professionals/{prof_a['id']}/blackouts",
             json={"start_at": future_start, "end_at": future_end, "reason": "Intruder"},
-            headers=data_b["owner_headers"]
+            headers=data_b["owner_headers"],
         )
     assert response.status_code == 403
 
@@ -542,7 +659,7 @@ async def test_create_blackout_no_token_returns_401(client):
             "start_at": "2099-01-01T09:00:00",
             "end_at": "2099-01-02T09:00:00",
             "reason": "Test",
-        }
+        },
     )
     assert response.status_code == 401
 
@@ -551,17 +668,23 @@ async def test_create_blackout_no_token_returns_401(client):
 # GET /v1/professionals/{id}/blackouts
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_blackouts_by_professional_as_owner_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.get(
-            f"/v1/professionals/{prof['id']}/blackouts",
-            headers=data["owner_headers"]
+            f"/v1/professionals/{prof['id']}/blackouts", headers=data["owner_headers"]
         )
     assert response.status_code == 200
     assert isinstance(response.json(), list)
@@ -572,7 +695,9 @@ async def test_get_blackouts_professional_not_found_returns_404(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
 
-    response = await client.get("/v1/professionals/99999/blackouts", headers=root_headers)
+    response = await client.get(
+        "/v1/professionals/99999/blackouts", headers=root_headers
+    )
     assert response.status_code == 404
 
 
@@ -580,17 +705,24 @@ async def test_get_blackouts_professional_not_found_returns_404(client):
 # POST /v1/blackouts/{id}/approve and /reject
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_approve_blackout_as_owner_returns_accepted(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    future_start = (datetime.now(timezone.utc) + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S")
-    future_end = (datetime.now(timezone.utc) + timedelta(days=6)).strftime("%Y-%m-%dT%H:%M:%S")
+    future_start = (datetime.now(UTC) + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S")
+    future_end = (datetime.now(UTC) + timedelta(days=6)).strftime("%Y-%m-%dT%H:%M:%S")
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         create_response = await client.post(
             f"/v1/professionals/{prof['id']}/blackouts",
             json={"start_at": future_start, "end_at": future_end, "reason": "Vacation"},
@@ -598,10 +730,18 @@ async def test_approve_blackout_as_owner_returns_accepted(client):
         )
 
     assert create_response.status_code == 201
-    blackout_id = int(create_response.json()["message"].split("BlackoutID = ")[1].rstrip("."))
+    blackout_id = int(
+        create_response.json()["message"].split("BlackoutID = ")[1].rstrip(".")
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
-        response = await client.post(f"/v1/blackouts/{blackout_id}/approve", headers=data["owner_headers"])
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
+        response = await client.post(
+            f"/v1/blackouts/{blackout_id}/approve", headers=data["owner_headers"]
+        )
 
     assert response.status_code == 200
     assert response.json()["status"] == "ACCEPTED"
@@ -612,12 +752,18 @@ async def test_reject_blackout_as_owner_returns_rejected(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    future_start = (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
-    future_end = (datetime.now(timezone.utc) + timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%S")
+    future_start = (datetime.now(UTC) + timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
+    future_end = (datetime.now(UTC) + timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%S")
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         create_response = await client.post(
             f"/v1/professionals/{prof['id']}/blackouts",
             json={"start_at": future_start, "end_at": future_end, "reason": "Personal"},
@@ -625,10 +771,18 @@ async def test_reject_blackout_as_owner_returns_rejected(client):
         )
 
     assert create_response.status_code == 201
-    blackout_id = int(create_response.json()["message"].split("BlackoutID = ")[1].rstrip("."))
+    blackout_id = int(
+        create_response.json()["message"].split("BlackoutID = ")[1].rstrip(".")
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
-        response = await client.post(f"/v1/blackouts/{blackout_id}/reject", headers=data["owner_headers"])
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
+        response = await client.post(
+            f"/v1/blackouts/{blackout_id}/reject", headers=data["owner_headers"]
+        )
 
     assert response.status_code == 200
     assert response.json()["status"] == "REJECTED"
@@ -638,27 +792,40 @@ async def test_reject_blackout_as_owner_returns_rejected(client):
 # POST /v1/professionals/{id}/procedures
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_professional_procedure_as_owner_success(client):
     """Linking a procedure to a professional must return 201."""
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
     # Create a procedure first
-    proc_resp = await client.post("/v1/procedures", json={
-        "organization_id": data["org"]["id"],
-        "name": unique_name("Proc"),
-        "description": "Test",
-        "duration_minutes": 30,
-        "price": "50.00",
-        "is_active": True,
-    }, headers=data["owner_headers"])
+    proc_resp = await client.post(
+        "/v1/procedures",
+        json={
+            "organization_id": data["org"]["id"],
+            "name": unique_name("Proc"),
+            "description": "Test",
+            "duration_minutes": 30,
+            "price": "50.00",
+            "is_active": True,
+        },
+        headers=data["owner_headers"],
+    )
     assert proc_resp.status_code == 201
-    proc_id = int(proc_resp.json()["message"].split("ProcedureID = ")[1].split(",")[0].rstrip("."))
+    proc_id = int(
+        proc_resp.json()["message"].split("ProcedureID = ")[1].split(",")[0].rstrip(".")
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.post(
             f"/v1/professionals/{prof['id']}/procedures",
             json={
@@ -666,7 +833,7 @@ async def test_create_professional_procedure_as_owner_success(client):
                 "procedure_id": proc_id,
                 "is_active": True,
             },
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
     assert response.status_code == 201
 
@@ -679,7 +846,7 @@ async def test_create_pp_professional_not_found_returns_404(client):
     response = await client.post(
         "/v1/professionals/99999/procedures",
         json={"organization_id": 1, "procedure_id": 1, "is_active": True},
-        headers=root_headers
+        headers=root_headers,
     )
     assert response.status_code == 404
 
@@ -688,14 +855,21 @@ async def test_create_pp_professional_not_found_returns_404(client):
 # GET /v1/professionals/{id}/procedures  (public)
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_procedures_by_professional_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
-    prof = await api_create_professional(client, data["owner_headers"], data["org"]["id"], data["owner"]["id"])
+    prof = await api_create_professional(
+        client, data["owner_headers"], data["org"]["id"], data["owner"]["id"]
+    )
 
-    with patch.object(professionals_route, "search_professional_by_id", new=search_professional_as_dict):
+    with patch.object(
+        professionals_route,
+        "search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         response = await client.get(f"/v1/professionals/{prof['id']}/procedures")
 
     assert response.status_code == 200

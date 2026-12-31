@@ -21,6 +21,7 @@ from app.api.v1.services.waitlist_rules import (
 # Tests for 'select_next_eligible_entry'
 # ==========================================
 
+
 def test_select_next_eligible_empty_queue():
     now = datetime(2026, 12, 15, 10, 0, 0)
     assert select_next_eligible_entry([], now) is None
@@ -188,9 +189,11 @@ def test_select_next_eligible_one_second_before_cooldown_ends():
     ]
     assert select_next_eligible_entry(entries, now) is None
 
+
 # ==========================================
 # Tests for 'resolve_offer_expiration'
 # ==========================================
+
 
 def test_resolve_expiration_viewed_below_limit_returns_to_queue():
     original_joined = datetime(2026, 12, 15, 9, 0, 0)
@@ -395,9 +398,11 @@ def test_resolve_expiration_unviewed_does_not_cancel_when_other_counter_is_at_li
     assert result["expires_at"] is None
     assert result["viewed_at"] is None
 
+
 # ==========================================
 # Rejection focused-tests (reuses resolve_offer_expiration with was_viewed=True)
 # ==========================================
+
 
 def test_rejection_counts_as_attempt_even_when_viewed_at_is_none():
     """
@@ -461,6 +466,7 @@ def test_rejection_at_limit_cancels_with_max_attempts_reached():
     assert result["unseen_expirations"] == 0
     assert result["exit_reason"] == "MAX_ATTEMPTS_REACHED"
 
+
 # ==========================================
 # Tests for 'resolve_slot_status'
 # ==========================================
@@ -485,7 +491,13 @@ _BASE_NOW = datetime(2026, 12, 15, 10, 0, 0)
             id="only_inactive_entries",
         ),
         pytest.param(
-            [{"id": 1, "status": "IN_QUEUE", "next_offer_at": _BASE_NOW + timedelta(minutes=2)}],
+            [
+                {
+                    "id": 1,
+                    "status": "IN_QUEUE",
+                    "next_offer_at": _BASE_NOW + timedelta(minutes=2),
+                }
+            ],
             False,
             False,
             SlotState.BLOCKED,
@@ -499,21 +511,35 @@ _BASE_NOW = datetime(2026, 12, 15, 10, 0, 0)
             id="in_queue_eligible",
         ),
         pytest.param(
-            [{"id": 1, "status": "OFFERED", "expires_at": _BASE_NOW + timedelta(minutes=10)}],
+            [
+                {
+                    "id": 1,
+                    "status": "OFFERED",
+                    "expires_at": _BASE_NOW + timedelta(minutes=10),
+                }
+            ],
             False,
             False,
             SlotState.OFFERED,
             id="offered_active",
         ),
         pytest.param(
-            [{"id": 1, "status": "OFFERED", "expires_at": _BASE_NOW - timedelta(minutes=5)}],
+            [
+                {
+                    "id": 1,
+                    "status": "OFFERED",
+                    "expires_at": _BASE_NOW - timedelta(minutes=5),
+                }
+            ],
             False,
             False,
             SlotState.OFFERED,
             id="offered_expired_unprocessed",
         ),
         pytest.param([], True, False, SlotState.CONFIRMED, id="appointment_only"),
-        pytest.param([], False, True, SlotState.CANCELLED, id="schedule_cancelled_only"),
+        pytest.param(
+            [], False, True, SlotState.CANCELLED, id="schedule_cancelled_only"
+        ),
         # Overlap pairs (Precedence: CANCELLED > CONFIRMED > OFFERED > BLOCKED > FREE)
         pytest.param(
             [
@@ -583,9 +609,11 @@ def test_resolve_slot_status_combinations(
     )
     assert result == expected
 
+
 # ==========================================
 # Tests for 'build_new_waitlist_entry'
 # ==========================================
+
 
 def test_build_new_waitlist_entry_success():
     now = datetime(2026, 12, 15, 14, 0, 0)
@@ -719,9 +747,11 @@ def test_build_new_waitlist_entry_allows_previous_inactive_entries(inactive_stat
     assert payload["status"] == "IN_QUEUE"
     assert payload["joined_at"] == now
 
+
 # ==========================================
 # Tests for 'build_waitlist_entry_removal'
 # ==========================================
+
 
 def test_build_waitlist_entry_removal_in_queue_succeeds():
     entry = {
@@ -741,6 +771,7 @@ def test_build_waitlist_entry_removal_in_queue_succeeds():
         "next_offer_at": None,
     }
 
+
 def test_build_waitlist_entry_removal_offered_raises_422_error():
     entry = {
         "id": 10,
@@ -751,6 +782,7 @@ def test_build_waitlist_entry_removal_offered_raises_422_error():
         build_waitlist_entry_removal(entry)
 
     assert exc_info.value.code == "ENTRY_CURRENTLY_OFFERED"
+
 
 @pytest.mark.parametrize("terminal_status", ["CLOSED", "CANCELLED", "CONFIRMED"])
 def test_build_waitlist_entry_removal_terminal_status_raises_409_error(terminal_status):
@@ -764,6 +796,7 @@ def test_build_waitlist_entry_removal_terminal_status_raises_409_error(terminal_
 
     assert exc_info.value.code == "ENTRY_NOT_IN_QUEUE"
 
+
 def test_build_waitlist_entry_removal_does_not_mutate_queue_position_fields():
     """
     Explicitly verifies that joined_at, attempts, and unseen_expirations are absent
@@ -775,9 +808,11 @@ def test_build_waitlist_entry_removal_does_not_mutate_queue_position_fields():
     assert "attempts" not in update_payload
     assert "unseen_expirations" not in update_payload
 
+
 # ==========================================
 # Tests for 'build_waitlist_offer'
 # ==========================================
+
 
 def test_build_waitlist_offer_sets_offered_status_and_expiration():
     now = datetime(2026, 12, 16, 10, 0, 0)
@@ -795,17 +830,24 @@ def test_build_waitlist_offer_sets_offered_status_and_expiration():
         "viewed_at": None,
     }
 
-@pytest.mark.parametrize("invalid_status", ["OFFERED", "CONFIRMED", "CLOSED", "CANCELLED"])
+
+@pytest.mark.parametrize(
+    "invalid_status", ["OFFERED", "CONFIRMED", "CLOSED", "CANCELLED"]
+)
 def test_build_waitlist_offer_rejects_non_in_queue_entry(invalid_status):
     now = datetime(2026, 12, 16, 10, 0, 0)
     with pytest.raises(WaitlistRuleError) as exc_info:
-        build_waitlist_offer({"id": 42, "status": invalid_status}, offer_minutes=13, now=now)
+        build_waitlist_offer(
+            {"id": 42, "status": invalid_status}, offer_minutes=13, now=now
+        )
 
     assert exc_info.value.code == "ENTRY_NOT_IN_QUEUE"
+
 
 # ==========================================
 # Tests for 'validate_offer_confirmation'
 # ==========================================
+
 
 def test_validate_offer_confirmation_success():
     now = datetime(2026, 12, 16, 10, 0, 0)
@@ -818,11 +860,12 @@ def test_validate_offer_confirmation_success():
         now=now,
     )
     assert res == {
-      "status": "CONFIRMED",
-      "exit_reason": "CONFIRMED",
-      "expires_at": None,
-      "next_offer_at": None,
+        "status": "CONFIRMED",
+        "exit_reason": "CONFIRMED",
+        "expires_at": None,
+        "next_offer_at": None,
     }
+
 
 @pytest.mark.parametrize(
     ("status", "exit_reason"),
@@ -849,6 +892,7 @@ def test_validate_offer_confirmation_non_offered_raises_422(status, exit_reason)
         )
     assert exc_info.value.code == "CONFIRM_ENTRY_NOT_OFFERED"
 
+
 def test_validate_offer_confirmation_cancelled_by_schedule_raises_slot_cancelled():
     now = datetime(2026, 12, 16, 10, 0, 0)
     with pytest.raises(WaitlistRuleError) as exc_info:
@@ -866,6 +910,7 @@ def test_validate_offer_confirmation_cancelled_by_schedule_raises_slot_cancelled
     assert exc_info.value.code == "SLOT_CANCELLED"
     assert str(exc_info.value) == "Appointment cancelled."
 
+
 def test_validate_offer_confirmation_expired_raises_422():
     now = datetime(2026, 12, 16, 10, 0, 0)
     with pytest.raises(WaitlistRuleError) as exc_info:
@@ -876,6 +921,7 @@ def test_validate_offer_confirmation_expired_raises_422():
             now=now,
         )
     assert exc_info.value.code == "CONFIRM_OFFER_EXPIRED"
+
 
 def test_validate_offer_confirmation_cancelled_schedule_raises_422():
     now = datetime(2026, 12, 16, 10, 0, 0)
@@ -888,6 +934,7 @@ def test_validate_offer_confirmation_cancelled_schedule_raises_422():
         )
     assert exc_info.value.code == "SLOT_CANCELLED"
 
+
 def test_validate_offer_confirmation_slot_already_booked_raises_409():
     now = datetime(2026, 12, 16, 10, 0, 0)
     with pytest.raises(WaitlistRuleError) as exc_info:
@@ -898,6 +945,7 @@ def test_validate_offer_confirmation_slot_already_booked_raises_409():
             now=now,
         )
     assert exc_info.value.code == "SLOT_ALREADY_BOOKED"
+
 
 @pytest.mark.parametrize(
     ("status", "is_expired", "schedule_cancelled", "has_appointment", "expected_code"),
@@ -914,7 +962,9 @@ def test_validate_offer_confirmation_precedence_overlaps(
     status, is_expired, schedule_cancelled, has_appointment, expected_code
 ):
     now = datetime(2026, 12, 16, 10, 0, 0)
-    expires_at = now - timedelta(minutes=1) if is_expired else now + timedelta(minutes=10)
+    expires_at = (
+        now - timedelta(minutes=1) if is_expired else now + timedelta(minutes=10)
+    )
 
     with pytest.raises(WaitlistRuleError) as exc_info:
         validate_offer_confirmation(
@@ -925,9 +975,11 @@ def test_validate_offer_confirmation_precedence_overlaps(
         )
     assert exc_info.value.code == expected_code
 
+
 # ==========================================
 # Tests for Panel & Notice Pure Rules
 # ==========================================
+
 
 def test_compute_offer_seconds_remaining():
     now = datetime(2026, 12, 16, 10, 0, 0)
@@ -939,9 +991,24 @@ def test_compute_offer_seconds_remaining():
 def test_compute_queue_positions_includes_cooldown_and_ignores_non_in_queue():
     now = datetime(2026, 12, 16, 10, 0, 0)
     entries = [
-        {"id": 10, "status": "CLOSED", "joined_at": now - timedelta(hours=3), "next_offer_at": None},
-        {"id": 20, "status": "IN_QUEUE", "joined_at": now - timedelta(hours=2), "next_offer_at": now + timedelta(minutes=2)},
-        {"id": 30, "status": "IN_QUEUE", "joined_at": now - timedelta(hours=1), "next_offer_at": None},
+        {
+            "id": 10,
+            "status": "CLOSED",
+            "joined_at": now - timedelta(hours=3),
+            "next_offer_at": None,
+        },
+        {
+            "id": 20,
+            "status": "IN_QUEUE",
+            "joined_at": now - timedelta(hours=2),
+            "next_offer_at": now + timedelta(minutes=2),
+        },
+        {
+            "id": 30,
+            "status": "IN_QUEUE",
+            "joined_at": now - timedelta(hours=1),
+            "next_offer_at": None,
+        },
     ]
 
     positioned = compute_queue_positions(entries, now)

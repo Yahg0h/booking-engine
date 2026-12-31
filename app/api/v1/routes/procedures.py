@@ -1,6 +1,7 @@
 """
 Routes for managing procedures.
 """
+
 import logging
 
 logger = logging.getLogger(__name__)
@@ -29,10 +30,15 @@ from app.config import API_VERSION
 # Configure router
 router = APIRouter(prefix="/v1")
 
+
 # CREATE a procedure
 @router.post("/procedures", status_code=201)
 @limiter.limit("30/minute")
-async def create_procedure_route(request: Request, procedure: ProcedureCreate, user_id: int = Depends(verify_user_token)):
+async def create_procedure_route(
+    request: Request,
+    procedure: ProcedureCreate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Creates a new procedure.
 
@@ -49,11 +55,19 @@ async def create_procedure_route(request: Request, procedure: ProcedureCreate, u
     """
     # Check if the current user is the OWNER of the selected organization or root; If it isn't, return 403
     if not await check_procedure_access(user_id, procedure.organization_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, create procedure that is going to be offered by the company
-    recent_procedure_id = await create_procedure(procedure.organization_id, procedure.name, procedure.description,
-                                                 procedure.duration_minutes, procedure.price, procedure.is_active)
+    recent_procedure_id = await create_procedure(
+        procedure.organization_id,
+        procedure.name,
+        procedure.description,
+        procedure.duration_minutes,
+        procedure.price,
+        procedure.is_active,
+    )
 
     # Return success message
     if recent_procedure_id:
@@ -65,7 +79,7 @@ async def create_procedure_route(request: Request, procedure: ProcedureCreate, u
             "description": procedure.description,
             "duration_minutes": procedure.duration_minutes,
             "price": procedure.price,
-            "is_active": procedure.is_active
+            "is_active": procedure.is_active,
         }
 
         # Get IP Address
@@ -75,13 +89,13 @@ async def create_procedure_route(request: Request, procedure: ProcedureCreate, u
         await log_action(
             organization_id=procedure.organization_id,
             actor_user_id=user_id,
-            action='CREATE',
-            entity_type='PROCEDURE',
+            action="CREATE",
+            entity_type="PROCEDURE",
             entity_id=recent_procedure_id,
             old_values=None,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -97,11 +111,17 @@ async def create_procedure_route(request: Request, procedure: ProcedureCreate, u
 
         return success_dict
 
+
 # READ all procedures offered by a organization (public route)
 @router.get("/procedures/organization/{id}", status_code=200)
 @limiter.limit("30/minute")
 @cached()
-async def get_procedures_by_organization(request: Request, id: int, is_active: bool = True, user_id: int = Depends(get_current_user_optional)):
+async def get_procedures_by_organization(
+    request: Request,
+    id: int,
+    is_active: bool = True,
+    user_id: int = Depends(get_current_user_optional),
+):
     """
     Lists all procedures offered by an organization.
 
@@ -121,7 +141,9 @@ async def get_procedures_by_organization(request: Request, id: int, is_active: b
 
     # If it doesn't, return 404
     if not is_org_exist:
-        raise HTTPException(status_code=404, detail="Organization not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Organization not found or doesn't exist."
+        )
 
     # Get all registered procedures under a organization
     registered_procedures = await list_procedures_by_org(id, is_active=is_active)
@@ -129,11 +151,14 @@ async def get_procedures_by_organization(request: Request, id: int, is_active: b
     # Return procedures
     return registered_procedures
 
+
 # READ the information of a procedure (public route)
 @router.get("/procedures/{id}", status_code=200)
 @limiter.limit("30/minute")
 @cached()
-async def get_procedure(request: Request, id: int, user_id: int = Depends(get_current_user_optional)):
+async def get_procedure(
+    request: Request, id: int, user_id: int = Depends(get_current_user_optional)
+):
     """
     Retrieves information about a specific procedure by ID.
 
@@ -152,15 +177,23 @@ async def get_procedure(request: Request, id: int, user_id: int = Depends(get_cu
 
     # If it doesn't, return 404
     if not procedure:
-        raise HTTPException(status_code=404, detail="Procedure not found or it isn't offered.")
+        raise HTTPException(
+            status_code=404, detail="Procedure not found or it isn't offered."
+        )
 
     # Else, return procedure info
     return procedure
 
+
 # UPDATE a procedures information
 @router.patch("/procedures/{id}", status_code=200)
 @limiter.limit("30/minute")
-async def update_procedure_route(request: Request, id: int, procedure: ProcedureUpdate, user_id: int = Depends(verify_user_token)):
+async def update_procedure_route(
+    request: Request,
+    id: int,
+    procedure: ProcedureUpdate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Updates the information of an existing procedure.
 
@@ -181,43 +214,62 @@ async def update_procedure_route(request: Request, id: int, procedure: Procedure
 
     # If procedure doesn't exist, return 404
     if not procedure_info:
-        raise HTTPException(status_code=404, detail="Procedure not found or it isn't offered.")
+        raise HTTPException(
+            status_code=404, detail="Procedure not found or it isn't offered."
+        )
 
     # Else, check the owner validation, If it isn't, return 403
     if not await check_procedure_access(user_id, procedure_info["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # If all well, update the procedure
-    updated_procedure = await update_procedure(id, procedure.name, procedure.description, procedure.duration_minutes,
-                                               procedure.price, procedure.is_active)
+    updated_procedure = await update_procedure(
+        id,
+        procedure.name,
+        procedure.description,
+        procedure.duration_minutes,
+        procedure.price,
+        procedure.is_active,
+    )
 
     # ==== AUDIT LOGS ENTRY ====
     # Add new values to a dict and log action
     old_values = procedure_info
     new_values = {}
-    if procedure.name is not None: new_values["name"] = procedure.name
-    if procedure.description is not None: new_values["description"] = procedure.description
-    if procedure.duration_minutes is not None: new_values["duration_minutes"] = procedure.duration_minutes
-    if procedure.price is not None: new_values["price"] = procedure.price
-    if procedure.is_active is not None: new_values["is_active"] = procedure.is_active
+    if procedure.name is not None:
+        new_values["name"] = procedure.name
+    if procedure.description is not None:
+        new_values["description"] = procedure.description
+    if procedure.duration_minutes is not None:
+        new_values["duration_minutes"] = procedure.duration_minutes
+    if procedure.price is not None:
+        new_values["price"] = procedure.price
+    if procedure.is_active is not None:
+        new_values["is_active"] = procedure.is_active
 
     # Get IP Address
     ip_address = get_ip_from_request(request)
 
     # Get organization id
-    procedure_organization_id = int(procedure_info["organization_id"]) if procedure_info["organization_id"] else None
+    procedure_organization_id = (
+        int(procedure_info["organization_id"])
+        if procedure_info["organization_id"]
+        else None
+    )
 
     # Log action
     await log_action(
         organization_id=procedure_organization_id,
         actor_user_id=user_id,
-        action='UPDATE',
-        entity_type='PROCEDURE',
+        action="UPDATE",
+        entity_type="PROCEDURE",
         entity_id=id,
         old_values=old_values,
         new_values=new_values,
         metadata={"source": "api", "version": API_VERSION},
-        ip_address=ip_address
+        ip_address=ip_address,
     )
     # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -232,10 +284,13 @@ async def update_procedure_route(request: Request, id: int, procedure: Procedure
     # Return the updated procedure
     return updated_procedure
 
+
 # DELETE a procedures information
 @router.delete("/procedures/{id}", status_code=200)
 @limiter.limit("30/minute")
-async def delete_procedure(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def delete_procedure(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Deactivates an existing procedure.
 
@@ -255,11 +310,15 @@ async def delete_procedure(request: Request, id: int, user_id: int = Depends(ver
 
     # If procedure doesn't exist, return 404
     if not procedure_info:
-        raise HTTPException(status_code=404, detail="Procedure not found or it isn't offered.")
+        raise HTTPException(
+            status_code=404, detail="Procedure not found or it isn't offered."
+        )
 
     # Else, check the owner validation, If it isn't, return 403
     if not await check_procedure_access(user_id, procedure_info["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Change procedure is_active to false
     is_deleted = await change_procedure_is_active(id, False)
@@ -268,37 +327,34 @@ async def delete_procedure(request: Request, id: int, user_id: int = Depends(ver
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
         old_values = procedure_info
-        new_values = {
-            "is_active": False
-        }
+        new_values = {"is_active": False}
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get organization id
-        procedure_organization_id = int(procedure_info["organization_id"]) if procedure_info["organization_id"] else None
+        procedure_organization_id = (
+            int(procedure_info["organization_id"])
+            if procedure_info["organization_id"]
+            else None
+        )
 
         # Log action
         await log_action(
             organization_id=procedure_organization_id,
             actor_user_id=user_id,
-            action='DELETE',
-            entity_type='PROCEDURE',
+            action="DELETE",
+            entity_type="PROCEDURE",
             entity_id=id,
             old_values=old_values,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
         # ==== STRUCTURED LOGGING ====
-        logger.info(
-            f"Procedure deleted: id={id}, "
-            f"org_id={procedure_organization_id}"
-        )
+        logger.info(f"Procedure deleted: id={id}, org_id={procedure_organization_id}")
 
-        success_dict = {
-            "message": "Procedure has been successfully deactivated."
-        }
+        success_dict = {"message": "Procedure has been successfully deactivated."}
         return success_dict

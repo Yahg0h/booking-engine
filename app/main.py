@@ -2,7 +2,7 @@
 Application entry point to initialize the FastAPI app, configure logging, and register all API routers.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,7 +25,7 @@ app = FastAPI(
     title="Booking Engine",
     description="A REST scheduling API designed around dynamic availability and concurrency.",
     version=API_VERSION,
-    debug=settings.DEBUG
+    debug=settings.DEBUG,
 )
 
 # Register idempotency middleware
@@ -43,12 +43,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 # Custom Rate limiter error handler
 def _rate_limit_exceeded_handler(request, exc):
     return JSONResponse(
         status_code=429,
-        content={"detail": "Too many requests. Please try again later."}
+        content={"detail": "Too many requests. Please try again later."},
     )
+
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -98,7 +100,9 @@ def custom_openapi():
     app.openapi_schema = openapi_schema
     return app.openapi_schema
 
+
 app.openapi = custom_openapi
+
 
 # ==== ROUTES ====
 @app.get("/")
@@ -108,8 +112,9 @@ async def root():
         "status": "available at /health",
         "documentation": "available at /docs",
         "repository": "https://github.com/Yahg0h/booking-engine",
-        "message": "Welcome to Booking Engine!"
+        "message": "Welcome to Booking Engine!",
     }
+
 
 @app.get("/health")
 async def health_check():
@@ -117,33 +122,26 @@ async def health_check():
     Health check endpoint showing service and database status.
     """
     connect_check, error_message = await check_database_connection()
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     return {
-        "service_name": 'Booking Engine',
+        "service_name": "Booking Engine",
         "service_version": API_VERSION,
         "db_connected": connect_check,
         "checked_at": now,
-        "db_error": error_message
+        "db_error": error_message,
     }
+
 
 # ==== Include all v1 routes ====
 # Normal routes
 app.include_router(auth_router)
-
 app.include_router(users_router)
-
 app.include_router(organizations_router)
-
 app.include_router(professionals_router)
-
 app.include_router(procedures_router)
-
 app.include_router(customers_router)
-
 app.include_router(availability_router)
-
 app.include_router(appointment_service)
-
 app.include_router(waitlist_router)
 
 # ==== Include all v1 root routes ====

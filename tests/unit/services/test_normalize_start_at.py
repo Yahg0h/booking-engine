@@ -31,7 +31,9 @@ def test_normalize_start_at_truncates_microseconds():
 
 
 def test_normalize_start_at_is_idempotent():
-    dt_aware = datetime(2026, 12, 28, 12, 30, 45, 123456, tzinfo=timezone(timedelta(hours=-3)))
+    dt_aware = datetime(
+        2026, 12, 28, 12, 30, 45, 123456, tzinfo=timezone(timedelta(hours=-3))
+    )
     once = normalize_start_at(dt_aware)
     twice = normalize_start_at(once)
 

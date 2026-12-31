@@ -1,4 +1,4 @@
-﻿"""
+"""
 Integration tests for /v1/availability routes.
 
 Golden Rule for routes that use engine.begin() + internal search_*():
@@ -46,9 +46,12 @@ async def search_professional_as_dict(id: int):
 # GET /v1/availability
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_availability_missing_entity_returns_404(client):
-    response = await client.get("/v1/availability?organization_id=99999&professional_id=1&procedure_id=1&date=2026-12-01")
+    response = await client.get(
+        "/v1/availability?organization_id=99999&professional_id=1&procedure_id=1&date=2026-12-01"
+    )
     assert response.status_code == 404
 
 
@@ -77,44 +80,70 @@ async def test_get_availability_success(client):
     owner_id = data["owner"]["id"]
 
     # 1. Create Professional
-    prof_resp = await client.post("/v1/professionals", json={
-        "organization_id": org_id,
-        "user_id": owner_id,
-        "name": unique_name("Dr. Avail"),
-        "buffer_time_minutes": 10,
-        "is_active": True,
-    }, headers=owner_headers)
+    prof_resp = await client.post(
+        "/v1/professionals",
+        json={
+            "organization_id": org_id,
+            "user_id": owner_id,
+            "name": unique_name("Dr. Avail"),
+            "buffer_time_minutes": 10,
+            "is_active": True,
+        },
+        headers=owner_headers,
+    )
     assert prof_resp.status_code == 201
-    prof_id = int(prof_resp.json()["message"].split("PfID = ")[1].split(",")[0].rstrip("."))
+    prof_id = int(
+        prof_resp.json()["message"].split("PfID = ")[1].split(",")[0].rstrip(".")
+    )
 
     # 2. Create Procedure
-    proc_resp = await client.post("/v1/procedures", json={
-        "organization_id": org_id,
-        "name": unique_name("Avail Procedure"),
-        "duration_minutes": 30,
-        "price": "100.00",
-        "is_active": True,
-    }, headers=owner_headers)
+    proc_resp = await client.post(
+        "/v1/procedures",
+        json={
+            "organization_id": org_id,
+            "name": unique_name("Avail Procedure"),
+            "duration_minutes": 30,
+            "price": "100.00",
+            "is_active": True,
+        },
+        headers=owner_headers,
+    )
     assert proc_resp.status_code == 201
-    proc_id = int(proc_resp.json()["message"].split("ProcedureID = ")[1].split(",")[0].rstrip("."))
+    proc_id = int(
+        proc_resp.json()["message"].split("ProcedureID = ")[1].split(",")[0].rstrip(".")
+    )
 
     # 3. Link Professional to Procedure
-    with patch("app.api.v1.routes.professionals.search_professional_by_id", new=search_professional_as_dict):
-        await client.post(f"/v1/professionals/{prof_id}/procedures", json={
-            "organization_id": org_id,
-            "procedure_id": proc_id,
-            "is_active": True,
-        }, headers=owner_headers)
+    with patch(
+        "app.api.v1.routes.professionals.search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
+        await client.post(
+            f"/v1/professionals/{prof_id}/procedures",
+            json={
+                "organization_id": org_id,
+                "procedure_id": proc_id,
+                "is_active": True,
+            },
+            headers=owner_headers,
+        )
 
     # 4. Create Working Hours for all days of the week (1 to 7)
-    with patch("app.api.v1.routes.professionals.search_professional_by_id", new=search_professional_as_dict):
+    with patch(
+        "app.api.v1.routes.professionals.search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         for day in range(1, 8):
-            await client.post(f"/v1/professionals/{prof_id}/working-hours", json={
-                "weekday": day,
-                "start_time": "08:00:00",
-                "end_time": "18:00:00",
-                "is_active": True,
-            }, headers=owner_headers)
+            await client.post(
+                f"/v1/professionals/{prof_id}/working-hours",
+                json={
+                    "weekday": day,
+                    "start_time": "08:00:00",
+                    "end_time": "18:00:00",
+                    "is_active": True,
+                },
+                headers=owner_headers,
+            )
 
     # Future date (next Monday)
     now = datetime.now()
@@ -122,8 +151,14 @@ async def test_get_availability_success(client):
     future_date = (now + timedelta(days=days_ahead)).strftime("%Y-%m-%d")
 
     with (
-        patch.object(availability_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(availability_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            availability_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            availability_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         response = await client.get(
             f"/v1/availability?organization_id={org_id}&professional_id={prof_id}&procedure_id={proc_id}&date={future_date}"

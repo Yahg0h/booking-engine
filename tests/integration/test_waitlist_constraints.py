@@ -39,7 +39,11 @@ async def _seed_professional_and_customer(org_id: int) -> tuple[int, int]:
                 VALUES (:org_id, :name, :email, '11999999999', TRUE)
                 """
             ),
-            {"org_id": org_id, "name": unique_name("Customer"), "email": unique_email()},
+            {
+                "org_id": org_id,
+                "name": unique_name("Customer"),
+                "email": unique_email(),
+            },
         )
         customer_id = cust_res.lastrowid
 
@@ -48,7 +52,9 @@ async def _seed_professional_and_customer(org_id: int) -> tuple[int, int]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second_status", ["IN_QUEUE", "OFFERED"])
-async def test_waitlist_blocks_duplicate_active_entry_for_same_slot(client, second_status):
+async def test_waitlist_blocks_duplicate_active_entry_for_same_slot(
+    client, second_status
+):
     """
     Verifies that uq_waitlist_active_customer_slot prevents a customer from having
     more than one active entry (IN_QUEUE or OFFERED) for the same slot.
@@ -102,12 +108,16 @@ async def test_waitlist_blocks_duplicate_active_entry_for_same_slot(client, seco
                 },
             )
 
-    assert "1062" in str(exc_info.value.orig) or "uq_waitlist_active_customer_slot" in str(exc_info.value.orig)
+    assert "1062" in str(
+        exc_info.value.orig
+    ) or "uq_waitlist_active_customer_slot" in str(exc_info.value.orig)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("closed_status", ["CONFIRMED", "CLOSED", "CANCELLED"])
-async def test_waitlist_allows_new_active_entry_when_previous_is_inactive(client, closed_status):
+async def test_waitlist_allows_new_active_entry_when_previous_is_inactive(
+    client, closed_status
+):
     """
     Verifies that historical inactive rows (CONFIRMED, CLOSED, CANCELLED) do not block
     a new active entry for the same customer and slot.

@@ -1,8 +1,8 @@
 """
 Routes for managing waitlist entries.
 """
+
 import logging
-from datetime import UTC
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
@@ -83,6 +83,7 @@ async def require_waitlist_operator(
 # ==========================================
 # PANEL READ ROUTES
 # ==========================================
+
 
 @router.get("/waitlist/offers", status_code=200)
 @limiter.limit("60/minute")
@@ -165,6 +166,7 @@ async def get_pending_waitlist_notices_route(
 # ==========================================
 # ACTION ROUTES
 # ==========================================
+
 
 @router.post("/waitlist", status_code=201)
 @limiter.limit("30/minute")
@@ -377,6 +379,7 @@ async def open_waitlist_offer_route(
 
     return opened_entry
 
+
 @router.post("/waitlist/{id}/decline", status_code=200)
 @limiter.limit("30/minute")
 async def decline_waitlist_offer_route(
@@ -466,6 +469,7 @@ async def decline_waitlist_offer_route(
     )
 
     return declined_entry
+
 
 @router.post("/waitlist/{id}/confirm", status_code=201)
 @limiter.limit("30/minute")
@@ -566,7 +570,11 @@ async def confirm_waitlist_offer_route(
                 "start_at": appointment["start_at"].isoformat(),
                 "status": appointment["status"],
             },
-            metadata={"source": "api", "trigger": "waitlist_confirmed", "version": API_VERSION},
+            metadata={
+                "source": "api",
+                "trigger": "waitlist_confirmed",
+                "version": API_VERSION,
+            },
             ip_address=ip_address,
         )
 
@@ -596,6 +604,7 @@ async def confirm_waitlist_offer_route(
         "entry": confirmed_entry,
         "appointment": appointment,
     }
+
 
 @router.post("/waitlist/{id}/notify", status_code=200)
 @limiter.limit("60/minute")

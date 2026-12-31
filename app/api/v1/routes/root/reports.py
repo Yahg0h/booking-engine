@@ -33,11 +33,13 @@ async def global_appointments_report(
     professional_id: int | None = None,
     customer_id: int | None = None,
     format: str = "pdf",
-    user_id: int = Depends(verify_user_token)
+    user_id: int = Depends(verify_user_token),
 ):
     # Check if the current user is root; If not, return 403
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information."
+        )
 
     # If the format is None, default to pdf
     if format not in ["pdf", "csv"]:
@@ -48,7 +50,7 @@ async def global_appointments_report(
         start_date=start_date,
         end_date=end_date,
         professional_id=professional_id,
-        customer_id=customer_id
+        customer_id=customer_id,
     )
 
     # Manual caching
@@ -60,14 +62,18 @@ async def global_appointments_report(
         return StreamingResponse(
             pdf_buffer,
             media_type="application/pdf",
-            headers={"Content-Disposition": "attachment; filename=appointments_report.pdf"}
+            headers={
+                "Content-Disposition": "attachment; filename=appointments_report.pdf"
+            },
         )
     else:
         csv_buffer = generate_csv_report(report_data)
         return StreamingResponse(
             csv_buffer,
             media_type="text/csv",
-            headers={"Content-Disposition": "attachment; filename=appointments_report.csv"}
+            headers={
+                "Content-Disposition": "attachment; filename=appointments_report.csv"
+            },
         )
 
 
@@ -80,11 +86,13 @@ async def global_revenue_report(
     professional_id: int | None = None,
     group_by: str = "month",
     format: str = "pdf",
-    user_id: int = Depends(verify_user_token)
+    user_id: int = Depends(verify_user_token),
 ):
     # Check if the current user is root; If not, return 403
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information."
+        )
 
     # If the format is None, default to pdf
     if format not in ["pdf", "csv"]:
@@ -95,7 +103,7 @@ async def global_revenue_report(
         start_date=start_date,
         end_date=end_date,
         professional_id=professional_id,
-        group_by=group_by
+        group_by=group_by,
     )
 
     # Manual caching
@@ -107,14 +115,14 @@ async def global_revenue_report(
         return StreamingResponse(
             pdf_buffer,
             media_type="application/pdf",
-            headers={"Content-Disposition": "attachment; filename=revenue_report.pdf"}
+            headers={"Content-Disposition": "attachment; filename=revenue_report.pdf"},
         )
     else:
         csv_buffer = generate_csv_report(report_data)
         return StreamingResponse(
             csv_buffer,
             media_type="text/csv",
-            headers={"Content-Disposition": "attachment; filename=revenue_report.csv"}
+            headers={"Content-Disposition": "attachment; filename=revenue_report.csv"},
         )
 
 
@@ -126,11 +134,13 @@ async def global_customers_report(
     end_date: datetime | None = None,
     professional_id: int | None = None,
     format: str = "pdf",
-    user_id: int = Depends(verify_user_token)
+    user_id: int = Depends(verify_user_token),
 ):
     # Check if the current user is root; If not, return 403
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information."
+        )
 
     # If the format is None, default to pdf
     if format not in ["pdf", "csv"]:
@@ -140,11 +150,13 @@ async def global_customers_report(
         org_id=None,
         start_date=start_date,
         end_date=end_date,
-        professional_id=professional_id
+        professional_id=professional_id,
     )
 
     # Manual caching
-    cache_key = f"cache:global_report_customers:{start_date}:{end_date}:{professional_id}"
+    cache_key = (
+        f"cache:global_report_customers:{start_date}:{end_date}:{professional_id}"
+    )
     set_cached(cache_key, report_data, ttl=300)
 
     if format == "pdf":
@@ -152,12 +164,16 @@ async def global_customers_report(
         return StreamingResponse(
             pdf_buffer,
             media_type="application/pdf",
-            headers={"Content-Disposition": "attachment; filename=customers_report.pdf"}
+            headers={
+                "Content-Disposition": "attachment; filename=customers_report.pdf"
+            },
         )
     else:
         csv_buffer = generate_csv_report(report_data)
         return StreamingResponse(
             csv_buffer,
             media_type="text/csv",
-            headers={"Content-Disposition": "attachment; filename=customers_report.csv"}
+            headers={
+                "Content-Disposition": "attachment; filename=customers_report.csv"
+            },
         )

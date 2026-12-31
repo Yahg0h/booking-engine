@@ -68,42 +68,61 @@ def _mock_idempotency_dependencies(monkeypatch, cached_result=(False, None)):
     monkeypatch.setattr(idempotency_module, "redis_client", redis_client)
     monkeypatch.setattr(idempotency_module, "decode_token", decode_token)
     monkeypatch.setattr(idempotency_module, "search_user_by_id", search_user_by_id)
-    monkeypatch.setattr(idempotency_module, "check_idempotent_request", check_idempotent_request)
+    monkeypatch.setattr(
+        idempotency_module, "check_idempotent_request", check_idempotent_request
+    )
     monkeypatch.setattr(idempotency_module, "store_response", store_response)
 
-    return redis_client, decode_token, search_user_by_id, check_idempotent_request, store_response
+    return (
+        redis_client,
+        decode_token,
+        search_user_by_id,
+        check_idempotent_request,
+        store_response,
+    )
 
 
 async def _request(app, method: str, path: str, headers: dict | None = None):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
         return await client.request(method, path, headers=headers)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("method,path", [
-    ("POST", "/v1/appointments"),
-    ("POST", "/v1/customers"),
-    ("POST", "/v1/professionals/12/blackouts"),
-    ("POST", "/v1/professionals/12/procedures"),
-    ("PATCH", "/v1/appointments/12"),
-    ("PATCH", "/v1/customers/12"),
-    ("PATCH", "/v1/organizations/12/settings"),
-])
-async def test_critical_route_without_idempotency_key_returns_400(monkeypatch, method, path):
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("POST", "/v1/appointments"),
+        ("POST", "/v1/customers"),
+        ("POST", "/v1/professionals/12/blackouts"),
+        ("POST", "/v1/professionals/12/procedures"),
+        ("PATCH", "/v1/appointments/12"),
+        ("PATCH", "/v1/customers/12"),
+        ("PATCH", "/v1/organizations/12/settings"),
+    ],
+)
+async def test_critical_route_without_idempotency_key_returns_400(
+    monkeypatch, method, path
+):
     app = _create_test_app()
     _mock_idempotency_dependencies(monkeypatch)
 
     response = await _request(app, method, path)
 
     assert response.status_code == 400
-    assert response.json() == {"error": "Idempotent-Key header is required for this operation"}
+    assert response.json() == {
+        "error": "Idempotent-Key header is required for this operation"
+    }
     assert app.state.endpoint_calls == 0
 
 
 @pytest.mark.asyncio
 async def test_critical_pattern_does_not_match_non_numeric_id(monkeypatch):
     app = _create_test_app()
-    _, _, _, check_idempotent_request, store_response = _mock_idempotency_dependencies(monkeypatch)
+    _, _, _, check_idempotent_request, store_response = _mock_idempotency_dependencies(
+        monkeypatch
+    )
 
     response = await _request(app, "POST", "/v1/professionals/not-a-number/blackouts")
 
@@ -117,7 +136,9 @@ async def test_critical_pattern_does_not_match_non_numeric_id(monkeypatch):
 @pytest.mark.asyncio
 async def test_non_critical_post_without_key_reaches_endpoint(monkeypatch):
     app = _create_test_app()
-    _, _, _, check_idempotent_request, store_response = _mock_idempotency_dependencies(monkeypatch)
+    _, _, _, check_idempotent_request, store_response = _mock_idempotency_dependencies(
+        monkeypatch
+    )
 
     response = await _request(app, "POST", "/v1/other")
 
@@ -131,9 +152,13 @@ async def test_non_critical_post_without_key_reaches_endpoint(monkeypatch):
 @pytest.mark.asyncio
 async def test_request_with_key_and_missing_authorization_returns_401(monkeypatch):
     app = _create_test_app()
-    _, decode_token, _, check_idempotent_request, _ = _mock_idempotency_dependencies(monkeypatch)
+    _, decode_token, _, check_idempotent_request, _ = _mock_idempotency_dependencies(
+        monkeypatch
+    )
 
-    response = await _request(app, "POST", "/v1/other", headers={"Idempotent-Key": "request-1"})
+    response = await _request(
+        app, "POST", "/v1/other", headers={"Idempotent-Key": "request-1"}
+    )
 
     assert response.status_code == 401
     assert response.json() == {"error": "Missing Authorization header"}
@@ -145,9 +170,11 @@ async def test_request_with_key_and_missing_authorization_returns_401(monkeypatc
 @pytest.mark.asyncio
 async def test_cached_response_is_returned_without_calling_endpoint(monkeypatch):
     app = _create_test_app()
-    redis_client, _, _, check_idempotent_request, store_response = _mock_idempotency_dependencies(
-        monkeypatch,
-        cached_result=(True, {"status_code": 201, "body": {"created": True}}),
+    redis_client, _, _, check_idempotent_request, store_response = (
+        _mock_idempotency_dependencies(
+            monkeypatch,
+            cached_result=(True, {"status_code": 201, "body": {"created": True}}),
+        )
     )
     headers = {
         "Authorization": "Bearer valid-token",
@@ -166,9 +193,13 @@ async def test_cached_response_is_returned_without_calling_endpoint(monkeypatch)
 @pytest.mark.asyncio
 async def test_cache_miss_runs_endpoint_and_stores_response(monkeypatch):
     app = _create_test_app()
-    redis_client, decode_token, search_user_by_id, check_idempotent_request, store_response = (
-        _mock_idempotency_dependencies(monkeypatch)
-    )
+    (
+        redis_client,
+        decode_token,
+        search_user_by_id,
+        check_idempotent_request,
+        store_response,
+    ) = _mock_idempotency_dependencies(monkeypatch)
     headers = {
         "Authorization": "Bearer valid-token",
         "Idempotent-Key": "request-3",
@@ -182,13 +213,17 @@ async def test_cache_miss_runs_endpoint_and_stores_response(monkeypatch):
     decode_token.assert_called_once_with("valid-token")
     search_user_by_id.assert_awaited_once_with(17)
     check_idempotent_request.assert_awaited_once_with(redis_client, 9, "request-3")
-    store_response.assert_awaited_once_with(redis_client, 9, "request-3", 200, {"created": True})
+    store_response.assert_awaited_once_with(
+        redis_client, 9, "request-3", 200, {"created": True}
+    )
 
 
 @pytest.mark.asyncio
 async def test_cache_check_failure_still_runs_endpoint_and_stores_response(monkeypatch):
     app = _create_test_app()
-    redis_client, _, _, check_idempotent_request, store_response = _mock_idempotency_dependencies(monkeypatch)
+    redis_client, _, _, check_idempotent_request, store_response = (
+        _mock_idempotency_dependencies(monkeypatch)
+    )
     check_idempotent_request.side_effect = RuntimeError("Redis unavailable")
     headers = {
         "Authorization": "Bearer valid-token",
@@ -200,7 +235,9 @@ async def test_cache_check_failure_still_runs_endpoint_and_stores_response(monke
     assert response.status_code == 200
     assert response.json() == {"created": True}
     assert app.state.endpoint_calls == 1
-    store_response.assert_awaited_once_with(redis_client, 9, "request-4", 200, {"created": True})
+    store_response.assert_awaited_once_with(
+        redis_client, 9, "request-4", 200, {"created": True}
+    )
 
 
 @pytest.mark.asyncio

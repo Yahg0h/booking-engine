@@ -39,6 +39,7 @@ from app.database import engine
 
 logger = logging.getLogger(__name__)
 
+
 async def _fetch_slot_facts(
     conn: AsyncConnection,
     *,
@@ -146,7 +147,11 @@ async def create_waitlist_entry(
         try:
             async with engine.begin() as conn:
                 await lock_professionals(conn, [professional_id])
-                schedule_cancelled, active_appointments, slot_entries = await _fetch_slot_facts(
+                (
+                    schedule_cancelled,
+                    active_appointments,
+                    slot_entries,
+                ) = await _fetch_slot_facts(
                     conn,
                     org_id=org_id,
                     professional_id=professional_id,
@@ -221,7 +226,9 @@ async def create_waitlist_entry(
         except IntegrityError as exc:
             orig_args = getattr(exc.orig, "args", ())
             error_code = orig_args[0] if orig_args else None
-            if error_code == 1062 and "uq_waitlist_active_customer_slot" in str(exc.orig):
+            if error_code == 1062 and "uq_waitlist_active_customer_slot" in str(
+                exc.orig
+            ):
                 raise WaitlistRuleError(
                     "DUPLICATE_ACTIVE_ENTRY",
                     "Customer already has an active entry for this time slot.",
@@ -251,7 +258,9 @@ async def remove_waitlist_entry(
         async with engine.begin() as conn:
             # First check existence & tenant ownership (cross-tenant returns None -> 404)
             existing_res = await conn.execute(
-                text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                text(
+                    "SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"
+                ),
                 {"id": entry_id, "org_id": org_id},
             )
             existing = existing_res.mappings().one_or_none()
@@ -284,7 +293,9 @@ async def remove_waitlist_entry(
             # Concurrency guard: another transaction transitioned the row right before the UPDATE
             if update_res.rowcount == 0:
                 recheck_res = await conn.execute(
-                    text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                    text(
+                        "SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"
+                    ),
                     {"id": entry_id, "org_id": org_id},
                 )
                 current = recheck_res.mappings().one_or_none()
@@ -376,6 +387,7 @@ async def offer_next_eligible_for_slot(
     )
     return dict(updated_res.mappings().one())
 
+
 async def mark_waitlist_offer_opened(
     *,
     entry_id: int,
@@ -401,7 +413,9 @@ async def mark_waitlist_offer_opened(
     with translate_db_conflict():
         async with engine.begin() as conn:
             existing_res = await conn.execute(
-                text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                text(
+                    "SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"
+                ),
                 {"id": entry_id, "org_id": org_id},
             )
             existing = existing_res.mappings().one_or_none()
@@ -414,7 +428,10 @@ async def mark_waitlist_offer_opened(
                     "Only entries with an active offer (OFFERED) can be opened.",
                 )
 
-            if existing["expires_at"] is not None and existing["expires_at"] <= current_time:
+            if (
+                existing["expires_at"] is not None
+                and existing["expires_at"] <= current_time
+            ):
                 raise WaitlistRuleError(
                     "OFFER_EXPIRED",
                     "This offer has already expired and can no longer be opened.",
@@ -440,7 +457,9 @@ async def mark_waitlist_offer_opened(
             )
 
             updated_res = await conn.execute(
-                text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                text(
+                    "SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"
+                ),
                 {"id": entry_id, "org_id": org_id},
             )
             current = updated_res.mappings().one()
@@ -451,6 +470,7 @@ async def mark_waitlist_offer_opened(
                 )
 
             return dict(current)
+
 
 async def decline_waitlist_offer(
     *,
@@ -532,7 +552,10 @@ async def decline_waitlist_offer(
                         "Only entries with an active offer (OFFERED) can be declined.",
                     )
 
-                if entry["expires_at"] is not None and entry["expires_at"] <= current_time:
+                if (
+                    entry["expires_at"] is not None
+                    and entry["expires_at"] <= current_time
+                ):
                     raise WaitlistRuleError(
                         "OFFER_EXPIRED",
                         "This offer has already expired and can no longer be accepted.",
@@ -588,7 +611,9 @@ async def decline_waitlist_offer(
                     )
 
                 declined_res = await conn.execute(
-                    text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                    text(
+                        "SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"
+                    ),
                     {"id": entry_id, "org_id": org_id},
                 )
                 declined_entry = dict(declined_res.mappings().one())
@@ -609,6 +634,7 @@ async def decline_waitlist_offer(
 
     invalidate_availability_cache()
     return result_tuple
+
 
 async def confirm_waitlist_offer(
     *,
@@ -843,7 +869,9 @@ async def confirm_waitlist_offer(
                 )
 
                 confirmed_res = await conn.execute(
-                    text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                    text(
+                        "SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"
+                    ),
                     {"id": entry_id, "org_id": org_id},
                 )
                 confirmed_entry = dict(confirmed_res.mappings().one())
@@ -858,6 +886,7 @@ async def confirm_waitlist_offer(
 
     invalidate_availability_cache()
     return result_payload
+
 
 async def get_waitlist_entry_by_id_and_org(
     *,
@@ -881,6 +910,7 @@ async def get_waitlist_entry_by_id_and_org(
         )
         row = res.mappings().one_or_none()
         return dict(row) if row is not None else None
+
 
 async def expire_overdue_offers(
     now: datetime | None = None,
@@ -1019,7 +1049,10 @@ async def expire_overdue_offers(
                         action="EXPIRE",
                         entity_type="WAITLIST_ENTRY",
                         entity_id=entry_id,
-                        old_values={"status": "OFFERED", "viewed_at": entry["viewed_at"]},
+                        old_values={
+                            "status": "OFFERED",
+                            "viewed_at": entry["viewed_at"],
+                        },
                         new_values={
                             "status": resolution["status"],
                             "attempts": resolution["attempts"],
@@ -1090,6 +1123,7 @@ async def expire_overdue_offers(
         "offers_sent": offers_sent_count,
         "errors": errors_count,
     }
+
 
 async def cancel_waitlist_entries_for_schedule_window(
     conn: AsyncConnection,
@@ -1199,6 +1233,7 @@ async def cancel_waitlist_entries_for_schedule_window(
     updated_res = await conn.execute(updated_query, {"entry_ids": entry_ids})
     return [dict(row) for row in updated_res.mappings().all()]
 
+
 async def list_pending_waitlist_offers(
     *,
     org_id: int,
@@ -1239,7 +1274,7 @@ async def list_pending_waitlist_offers(
         FROM waitlist_entries w
         JOIN customers c ON c.id = w.customer_id
         JOIN professionals p ON p.id = w.professional_id
-        WHERE {' AND '.join(where_clauses)}
+        WHERE {" AND ".join(where_clauses)}
         ORDER BY w.expires_at ASC, w.id ASC
     """
 
@@ -1297,7 +1332,7 @@ async def list_open_waitlist_queues(
         FROM waitlist_entries w
         JOIN customers c ON c.id = w.customer_id
         JOIN professionals p ON p.id = w.professional_id
-        WHERE {' AND '.join(where_clauses)}
+        WHERE {" AND ".join(where_clauses)}
         ORDER BY w.professional_id ASC, w.start_at ASC, w.joined_at ASC, w.id ASC
     """
 
@@ -1419,7 +1454,9 @@ async def mark_waitlist_notice_sent(
     with translate_db_conflict():
         async with engine.begin() as conn:
             existing_res = await conn.execute(
-                text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                text(
+                    "SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"
+                ),
                 {"id": entry_id, "org_id": org_id},
             )
             existing = existing_res.mappings().one_or_none()
@@ -1445,7 +1482,9 @@ async def mark_waitlist_notice_sent(
             )
 
             updated_res = await conn.execute(
-                text("SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"),
+                text(
+                    "SELECT * FROM waitlist_entries WHERE id = :id AND org_id = :org_id"
+                ),
                 {"id": entry_id, "org_id": org_id},
             )
             return dict(updated_res.mappings().one())

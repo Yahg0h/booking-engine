@@ -3,7 +3,7 @@ Services for calculating organization-level and global business statistics.
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 from sqlalchemy import create_engine, text
@@ -11,10 +11,7 @@ from sqlalchemy import create_engine, text
 from app.database import DATABASE_URL
 
 # Synchronous engine for pandas to use instead of the default async
-engine_sync = create_engine(
-    DATABASE_URL.replace("+aiomysql", "+pymysql"),
-    echo=False
-)
+engine_sync = create_engine(DATABASE_URL.replace("+aiomysql", "+pymysql"), echo=False)
 
 
 def _read_sql_sync(query: str, params: dict) -> pd.DataFrame:
@@ -36,7 +33,7 @@ def _read_sql_sync(query: str, params: dict) -> pd.DataFrame:
 async def get_appointments_statistics(
     org_id: int | None,
     start_date: datetime | None = None,
-    end_date: datetime | None = None
+    end_date: datetime | None = None,
 ) -> dict:
     """
     Calculates appointment counts and outcome rates for an organization or globally.
@@ -51,7 +48,7 @@ async def get_appointments_statistics(
     """
     # Sets the default period (last 30 days) if dates are not provided
     if end_date is None:
-        end_date = datetime.now(timezone.utc)
+        end_date = datetime.now(UTC)
     if start_date is None:
         start_date = end_date - timedelta(days=30)
 
@@ -68,10 +65,7 @@ async def get_appointments_statistics(
             {org_filter}
     """
 
-    params = {
-        "start_date": start_date.isoformat(),
-        "end_date": end_date.isoformat()
-    }
+    params = {"start_date": start_date.isoformat(), "end_date": end_date.isoformat()}
     if org_id is not None:
         params["org_id"] = org_id
 
@@ -86,7 +80,7 @@ async def get_appointments_statistics(
             "no_show": 0,
             "tax_cancelled": 0.0,
             "tax_no_show": 0.0,
-            "period": {"start_date": start_date, "end_date": end_date}
+            "period": {"start_date": start_date, "end_date": end_date},
         }
 
     # Filters and calculates quantities and percentage rates (tax) of cancellations and no-shows
@@ -101,7 +95,7 @@ async def get_appointments_statistics(
         "no_show": no_show,
         "tax_cancelled": round((cancelled / total) * 100, 2),
         "tax_no_show": round((no_show / total) * 100, 2),
-        "period": {"start_date": start_date, "end_date": end_date}
+        "period": {"start_date": start_date, "end_date": end_date},
     }
 
 
@@ -109,7 +103,7 @@ async def get_revenue_statistics(
     org_id: int | None,
     start_date: datetime | None = None,
     end_date: datetime | None = None,
-    group_by: str = "week"
+    group_by: str = "week",
 ) -> dict:
     """
     Calculates estimated and realized appointment revenue for the selected organization scope.
@@ -125,7 +119,7 @@ async def get_revenue_statistics(
     """
     if end_date is None:
         # Makes end_date today
-        end_date = datetime.now(timezone.utc)
+        end_date = datetime.now(UTC)
     if start_date is None:
         # Calculates based on group_by
         if group_by == "week":
@@ -155,10 +149,7 @@ async def get_revenue_statistics(
             {org_filter}
     """
 
-    params = {
-        "start_date": start_date_str,
-        "end_date": end_date_str
-    }
+    params = {"start_date": start_date_str, "end_date": end_date_str}
     if org_id is not None:
         params["org_id"] = org_id
 
@@ -173,39 +164,39 @@ async def get_revenue_statistics(
             "period": {
                 "start_date": start_date,
                 "end_date": end_date,
-                "group_by": group_by
-            }
+                "group_by": group_by,
+            },
         }
 
     # Converts the column to the pandas datetime type
-    df['start_at'] = pd.to_datetime(df['start_at'], utc=True)
+    df["start_at"] = pd.to_datetime(df["start_at"], utc=True)
 
     # Maps the parameter groupings to the corresponding Pandas frequency
-    freq_map = {
-        "week": "W",
-        "month": "MS",
-        "year": "YS"
-    }
+    freq_map = {"week": "W", "month": "MS", "year": "YS"}
     freq = freq_map.get(group_by, "W")
 
     # Gets current datetime without tzinfo for direct date comparison in the DataFrame
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Considers only appointments that have already taken place (start_at in the past) as 'concrete' revenue
-    df_concrete = df[df['start_at'] < now]
+    df_concrete = df[df["start_at"] < now]
 
     # Groups and sums estimated revenue (all within the period) and actual revenue (past only) by time frequency
-    estimated_series = df.groupby(pd.Grouper(key='start_at', freq=freq))['price'].sum()
-    concrete_series = df_concrete.groupby(pd.Grouper(key='start_at', freq=freq))['price'].sum()
+    estimated_series = df.groupby(pd.Grouper(key="start_at", freq=freq))["price"].sum()
+    concrete_series = df_concrete.groupby(pd.Grouper(key="start_at", freq=freq))[
+        "price"
+    ].sum()
 
     # Formats the grouped results into dicts with keys in 'YYYY-MM-DD'
     estimated_dict = {
-        k.strftime('%Y-%m-%d'): float(v)
-        for k, v in estimated_series.to_dict().items() if v > 0
+        k.strftime("%Y-%m-%d"): float(v)
+        for k, v in estimated_series.to_dict().items()
+        if v > 0
     }
     concrete_dict = {
-        k.strftime('%Y-%m-%d'): float(v)
-        for k, v in concrete_series.to_dict().items() if v > 0
+        k.strftime("%Y-%m-%d"): float(v)
+        for k, v in concrete_series.to_dict().items()
+        if v > 0
     }
 
     # Return data
@@ -215,15 +206,15 @@ async def get_revenue_statistics(
         "period": {
             "start_date": start_date,
             "end_date": end_date,
-            "group_by": group_by
-        }
+            "group_by": group_by,
+        },
     }
 
 
 async def get_customers_statistics(
     org_id: int | None,
     start_date: datetime | None = None,
-    end_date: datetime | None = None
+    end_date: datetime | None = None,
 ) -> dict:
     """
     Calculates customer engagement and per-professional statistics for the selected organization scope.
@@ -238,7 +229,7 @@ async def get_customers_statistics(
     """
     # Sets the default period (last 30 days) if dates are not provided
     if end_date is None:
-        end_date = datetime.now(timezone.utc)
+        end_date = datetime.now(UTC)
     if start_date is None:
         start_date = end_date - timedelta(days=30)
 
@@ -282,10 +273,7 @@ async def get_customers_statistics(
         {org_filter}
     """
 
-    params = {
-        "start_date": start_date_str,
-        "end_date": end_date_str
-    }
+    params = {"start_date": start_date_str, "end_date": end_date_str}
     if org_id is not None:
         params["org_id"] = org_id
 
@@ -297,7 +285,7 @@ async def get_customers_statistics(
     unique_per_professional = {}
     if not df_profs.empty:
         unique_per_professional = {
-            f"prof_{row['professional_id']}": int(row['unique_customers'])
+            f"prof_{row['professional_id']}": int(row["unique_customers"])
             for row in df_profs.to_dict(orient="records")
         }
 
@@ -318,18 +306,15 @@ async def get_customers_statistics(
         "engaged": engaged,
         "inactive": inactive,
         "tax_engaged": tax_engaged,
-        "period": {
-            "start_date": start_date,
-            "end_date": end_date
-        }
+        "period": {"start_date": start_date, "end_date": end_date},
     }
 
 
 # ==== GLOBAL VARIANTS ====
 
+
 async def get_appointments_statistics_global(
-    start_date: datetime | None = None,
-    end_date: datetime | None = None
+    start_date: datetime | None = None, end_date: datetime | None = None
 ) -> dict:
     """
     Calculates appointment counts and outcome rates across all organizations.
@@ -341,12 +326,15 @@ async def get_appointments_statistics_global(
     Returns:
         dict: Global appointment totals, cancellation and no-show counts and rates, and the effective period
     """
-    return await get_appointments_statistics(org_id=None, start_date=start_date, end_date=end_date)
+    return await get_appointments_statistics(
+        org_id=None, start_date=start_date, end_date=end_date
+    )
+
 
 async def get_revenue_statistics_global(
     start_date: datetime | None = None,
     end_date: datetime | None = None,
-    group_by: str = "week"
+    group_by: str = "week",
 ) -> dict:
     """
     Calculates estimated and realized appointment revenue across all organizations.
@@ -359,12 +347,13 @@ async def get_revenue_statistics_global(
     Returns:
         dict: Global estimated and concrete revenue grouped by date, with the effective period and grouping
     """
-    return await get_revenue_statistics(org_id=None, start_date=start_date, end_date=end_date, group_by=group_by)
+    return await get_revenue_statistics(
+        org_id=None, start_date=start_date, end_date=end_date, group_by=group_by
+    )
 
 
 async def get_customers_statistics_global(
-    start_date: datetime | None = None,
-    end_date: datetime | None = None
+    start_date: datetime | None = None, end_date: datetime | None = None
 ) -> dict:
     """
     Calculates customer engagement and per-professional statistics globally.
@@ -376,4 +365,6 @@ async def get_customers_statistics_global(
     Returns:
         dict: Global unique customers per professional, engaged and inactive counts, engagement rate, and period
     """
-    return await get_customers_statistics(org_id=None, start_date=start_date, end_date=end_date)
+    return await get_customers_statistics(
+        org_id=None, start_date=start_date, end_date=end_date
+    )

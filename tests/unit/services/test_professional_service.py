@@ -30,6 +30,7 @@ from app.api.v1.services.professional_service import (
 # HELPERS
 # ==========================================
 
+
 def make_fake_professional(overrides: dict = {}) -> dict:
     base = {
         "id": 1,
@@ -72,6 +73,7 @@ def _make_conn(scalar_val=None, mapping_val=None, all_val=None) -> AsyncMock:
 # create_professionals
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_professionals_returns_new_id():
     """create_professionals must return the newly inserted professional id."""
@@ -94,6 +96,7 @@ async def test_create_professionals_returns_new_id():
 # ==========================================
 # search_professional_by_id
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_search_professional_by_id_found():
@@ -124,6 +127,7 @@ async def test_search_professional_by_id_not_found():
 # search_professional_by_user_id
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_search_professional_by_user_id_found():
     fake_pro = make_fake_professional({"user_id": 7})
@@ -141,9 +145,13 @@ async def test_search_professional_by_user_id_found():
 # list_professionals_by_org
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_list_professionals_by_org_returns_list():
-    rows = [make_fake_professional(), make_fake_professional({"id": 2, "name": "Dr. B"})]
+    rows = [
+        make_fake_professional(),
+        make_fake_professional({"id": 2, "name": "Dr. B"}),
+    ]
     mock_conn = _make_conn(all_val=rows)
 
     with patch("app.api.v1.services.professional_service.engine") as mock_engine:
@@ -173,6 +181,7 @@ async def test_list_professionals_by_org_is_active_false_passes_param():
 # list_all_professionals
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_list_all_professionals_returns_list():
     rows = [make_fake_professional()]
@@ -190,6 +199,7 @@ async def test_list_all_professionals_returns_list():
 # ==========================================
 # update_professional
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_update_professional_no_fields_returns_none():
@@ -288,6 +298,7 @@ async def test_update_professional_multiple_fields():
 # change_is_active
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_change_is_active_returns_true():
     mock_conn = _make_conn()
@@ -303,6 +314,7 @@ async def test_change_is_active_returns_true():
 # ==========================================
 # create_working_hours
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_create_working_hours_returns_id():
@@ -325,6 +337,7 @@ async def test_create_working_hours_returns_id():
 # ==========================================
 # update_working_hours
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_update_working_hours_no_fields_returns_none():
@@ -391,6 +404,7 @@ async def test_update_working_hours_weekday_included_in_params():
 # check_existing_weekday
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_check_existing_weekday_exists_returns_true():
     mock_conn = _make_conn(mapping_val={"id": 1, "weekday": 2})
@@ -419,6 +433,7 @@ async def test_check_existing_weekday_not_exists_returns_false():
 # change_buffer_time
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_change_buffer_time_returns_updated_row():
     updated = make_fake_professional({"buffer_time_minutes": 30})
@@ -435,6 +450,7 @@ async def test_change_buffer_time_returns_updated_row():
 # ==========================================
 # reject_blackout
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_reject_blackout_updates_status_to_rejected():
@@ -456,12 +472,19 @@ async def test_reject_blackout_updates_status_to_rejected():
 # check_professional_access
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_check_professional_access_root_returns_true():
     """ROOT user must always get access regardless of organization."""
     with (
-        patch("app.api.v1.services.professional_service.is_root", new=AsyncMock(return_value=True)),
-        patch("app.api.v1.services.professional_service.is_owner", new=AsyncMock(return_value=False)),
+        patch(
+            "app.api.v1.services.professional_service.is_root",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "app.api.v1.services.professional_service.is_owner",
+            new=AsyncMock(return_value=False),
+        ),
     ):
         result = await check_professional_access(user_id=1, organization_id=99)
 
@@ -472,8 +495,14 @@ async def test_check_professional_access_root_returns_true():
 async def test_check_professional_access_owner_returns_true():
     """OWNER of the correct org must get access."""
     with (
-        patch("app.api.v1.services.professional_service.is_root", new=AsyncMock(return_value=False)),
-        patch("app.api.v1.services.professional_service.is_owner", new=AsyncMock(return_value=True)),
+        patch(
+            "app.api.v1.services.professional_service.is_root",
+            new=AsyncMock(return_value=False),
+        ),
+        patch(
+            "app.api.v1.services.professional_service.is_owner",
+            new=AsyncMock(return_value=True),
+        ),
     ):
         result = await check_professional_access(user_id=2, organization_id=10)
 
@@ -484,8 +513,14 @@ async def test_check_professional_access_owner_returns_true():
 async def test_check_professional_access_staff_returns_false():
     """STAFF (neither root nor owner) must be denied."""
     with (
-        patch("app.api.v1.services.professional_service.is_root", new=AsyncMock(return_value=False)),
-        patch("app.api.v1.services.professional_service.is_owner", new=AsyncMock(return_value=False)),
+        patch(
+            "app.api.v1.services.professional_service.is_root",
+            new=AsyncMock(return_value=False),
+        ),
+        patch(
+            "app.api.v1.services.professional_service.is_owner",
+            new=AsyncMock(return_value=False),
+        ),
     ):
         result = await check_professional_access(user_id=3, organization_id=10)
 

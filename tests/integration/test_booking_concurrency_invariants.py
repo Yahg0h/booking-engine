@@ -13,7 +13,7 @@ Tests for Booking Concurrency, Slot Integrity, and Outbox Guarantees:
 
 import asyncio
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -49,7 +49,9 @@ DB_CONFLICT_DETAIL = "This time slot is currently unavailable due to a concurren
 
 
 @pytest.mark.asyncio
-async def test_constraint_blocks_duplicate_active_slots_allows_history_and_reopen_when_free(client):
+async def test_constraint_blocks_duplicate_active_slots_allows_history_and_reopen_when_free(
+    client,
+):
     """
     Verifies that the active-slot uniqueness constraint:
     - Duplicate SCHEDULED or COMPLETED in the same (professional_id, start_at) fails with 1062.
@@ -60,11 +62,9 @@ async def test_constraint_blocks_duplicate_active_slots_allows_history_and_reope
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    slot_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=40)
-    )
+    slot_start = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=40)
     slot_end = slot_start + timedelta(minutes=30)
 
     insert_sql = text(
@@ -91,7 +91,9 @@ async def test_constraint_blocks_duplicate_active_slots_allows_history_and_reope
     # 1. Insert COMPLETED row -> active_slot is populated
     async with db_module.engine.begin() as conn:
         await conn.execute(insert_sql, {**params, "status": "COMPLETED"})
-        completed_id = int((await conn.execute(text("SELECT LAST_INSERT_ID()"))).scalar())
+        completed_id = int(
+            (await conn.execute(text("SELECT LAST_INSERT_ID()"))).scalar()
+        )
 
     # 2. Inserting SCHEDULED in the same slot as COMPLETED must fail with 1062
     with pytest.raises(IntegrityError) as exc_sched_vs_comp:
@@ -115,7 +117,9 @@ async def test_constraint_blocks_duplicate_active_slots_allows_history_and_reope
         await conn.execute(insert_sql, {**params, "status": "NO_SHOW"})
         await conn.execute(insert_sql, {**params, "status": "NO_SHOW"})
         await conn.execute(insert_sql, {**params, "status": "SCHEDULED"})
-        active_sched_id = int((await conn.execute(text("SELECT LAST_INSERT_ID()"))).scalar())
+        active_sched_id = int(
+            (await conn.execute(text("SELECT LAST_INSERT_ID()"))).scalar()
+        )
 
     # 5. Reopening `completed_id` (CANCELLED -> SCHEDULED) while occupied fails with 1062
     with pytest.raises(IntegrityError) as exc_reopen:
@@ -137,11 +141,15 @@ async def test_constraint_blocks_duplicate_active_slots_allows_history_and_reope
             {"id": completed_id},
         )
         reopened_row = (
-            await conn.execute(
-                text("SELECT status, active_slot FROM appointments WHERE id = :id"),
-                {"id": completed_id},
+            (
+                await conn.execute(
+                    text("SELECT status, active_slot FROM appointments WHERE id = :id"),
+                    {"id": completed_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
 
     assert reopened_row["status"] == "SCHEDULED"
     assert reopened_row["active_slot"] == slot_start
@@ -160,11 +168,9 @@ async def test_lock_contention_returns_409_in_approximately_2_seconds(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=11, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=41)
-    )
+    target_start = datetime.now(UTC).replace(
+        hour=11, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=41)
 
     holder_engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     register_lock_wait_timeout(holder_engine)
@@ -187,8 +193,16 @@ async def test_lock_contention_returns_409_in_approximately_2_seconds(client):
     try:
         t0 = time.monotonic()
         with (
-            patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-            patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+            patch.object(
+                appointments_route,
+                "search_procedure_by_id",
+                new=search_procedure_as_dict,
+            ),
+            patch.object(
+                appointments_route,
+                "search_professional_by_id",
+                new=search_professional_as_dict,
+            ),
         ):
             resp = await client.post(
                 "/v1/appointments",
@@ -224,15 +238,19 @@ async def test_route_translates_1062_duplicate_entry_to_409(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=14, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=42)
-    )
+    target_start = datetime.now(UTC).replace(
+        hour=14, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=42)
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         first = await client.post(
             "/v1/appointments",
@@ -310,7 +328,9 @@ async def test_outbox_worker_losing_claim_does_not_execute_action(client):
 
 
 @pytest.mark.asyncio
-async def test_outbox_event_failing_5_times_becomes_failed_with_expected_backoff(client):
+async def test_outbox_event_failing_5_times_becomes_failed_with_expected_backoff(
+    client,
+):
     """
     Five consecutive failures follow backoff (10s, 30s, 90s, 270s)
     and set status=FAILED and retry_count=5 on the 5th attempt.
@@ -343,14 +363,21 @@ async def test_outbox_event_failing_5_times_becomes_failed_with_expected_backoff
 
     async with db_module.engine.connect() as conn:
         row = (
-            await conn.execute(
-                text("SELECT status, retry_count FROM outbox_events WHERE id = :id"),
-                {"id": event_id},
+            (
+                await conn.execute(
+                    text(
+                        "SELECT status, retry_count FROM outbox_events WHERE id = :id"
+                    ),
+                    {"id": event_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
 
     assert row["status"] == "FAILED"
     assert int(row["retry_count"]) == 5
+
 
 @pytest.mark.asyncio
 async def test_completed_appointment_keeps_slot_and_blocks_rebooking(client):
@@ -367,16 +394,24 @@ async def test_completed_appointment_keeps_slot_and_blocks_rebooking(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    slot_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=45)
-    )
+    slot_start = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=45)
 
     with (
-        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route,
+            "search_appointment_by_id",
+            new=search_appointment_as_dict,
+        ),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         # Create SCHEDULED appointment via POST
         create_resp = await client.post(
@@ -404,7 +439,11 @@ async def test_completed_appointment_keeps_slot_and_blocks_rebooking(client):
                             ORDER BY id DESC LIMIT 1
                             """
                         ),
-                        {"org_id": setup["org_id"], "prof_id": setup["prof_id"], "slot": slot_start},
+                        {
+                            "org_id": setup["org_id"],
+                            "prof_id": setup["prof_id"],
+                            "slot": slot_start,
+                        },
                     )
                 ).scalar()
             )
@@ -430,11 +469,17 @@ async def test_completed_appointment_keeps_slot_and_blocks_rebooking(client):
 
         async with db_module.engine.connect() as conn:
             appt_row = (
-                await conn.execute(
-                    text("SELECT status, active_slot FROM appointments WHERE id = :id"),
-                    {"id": appt_id},
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT status, active_slot FROM appointments WHERE id = :id"
+                        ),
+                        {"id": appt_id},
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             cust_after = (
                 await conn.execute(
                     text("SELECT last_appointment_at FROM customers WHERE id = :id"),
@@ -502,11 +547,15 @@ async def test_completed_appointment_keeps_slot_and_blocks_rebooking(client):
     # Confirm DB state remains unchanged as COMPLETED with active_slot intact
     async with db_module.engine.connect() as conn:
         final_row = (
-            await conn.execute(
-                text("SELECT status, active_slot FROM appointments WHERE id = :id"),
-                {"id": appt_id},
+            (
+                await conn.execute(
+                    text("SELECT status, active_slot FROM appointments WHERE id = :id"),
+                    {"id": appt_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
         slot_count = (
             await conn.execute(
                 text(
@@ -523,6 +572,7 @@ async def test_completed_appointment_keeps_slot_and_blocks_rebooking(client):
     assert final_row["active_slot"] == slot_start
     assert slot_count == 1
 
+
 @pytest.mark.asyncio
 async def test_cancelled_appointment_cannot_transition_to_completed(client):
     """
@@ -534,16 +584,24 @@ async def test_cancelled_appointment_cannot_transition_to_completed(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    slot_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=14, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=46)
-    )
+    slot_start = datetime.now(UTC).replace(
+        hour=14, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=46)
 
     with (
-        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route,
+            "search_appointment_by_id",
+            new=search_appointment_as_dict,
+        ),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         create_resp = await client.post(
             "/v1/appointments",
@@ -570,12 +628,18 @@ async def test_cancelled_appointment_cannot_transition_to_completed(client):
                             ORDER BY id DESC LIMIT 1
                             """
                         ),
-                        {"org_id": setup["org_id"], "prof_id": setup["prof_id"], "slot": slot_start},
+                        {
+                            "org_id": setup["org_id"],
+                            "prof_id": setup["prof_id"],
+                            "slot": slot_start,
+                        },
                     )
                 ).scalar()
             )
 
-        del_resp = await client.delete(f"/v1/appointments/{appt_id}", headers=setup["owner_headers"])
+        del_resp = await client.delete(
+            f"/v1/appointments/{appt_id}", headers=setup["owner_headers"]
+        )
         assert del_resp.status_code == 200
 
         patch_resp = await client.patch(
@@ -596,11 +660,15 @@ async def test_cancelled_appointment_cannot_transition_to_completed(client):
 
     async with db_module.engine.connect() as conn:
         final_row = (
-            await conn.execute(
-                text("SELECT status, active_slot FROM appointments WHERE id = :id"),
-                {"id": appt_id},
+            (
+                await conn.execute(
+                    text("SELECT status, active_slot FROM appointments WHERE id = :id"),
+                    {"id": appt_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
 
     assert final_row["status"] == "CANCELLED"
     assert final_row["active_slot"] is None

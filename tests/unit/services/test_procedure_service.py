@@ -1,4 +1,4 @@
-﻿"""
+"""
 Unit tests for procedure_service.py
 
 All DB interactions are mocked via AsyncMock on engine.begin() / engine.connect().
@@ -24,10 +24,10 @@ from app.api.v1.services.procedure_service import (
     update_procedure,
 )
 
-
 # ==========================================
 # HELPERS
 # ==========================================
+
 
 def make_fake_procedure(overrides: dict = {}) -> dict:
     base = {
@@ -69,6 +69,7 @@ def _make_conn(scalar_val=None, mapping_val=None, all_val=None) -> AsyncMock:
 # create_procedure
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_procedure_returns_new_id():
     """create_procedure must return the newly inserted procedure id."""
@@ -92,6 +93,7 @@ async def test_create_procedure_returns_new_id():
 # ==========================================
 # search_procedure_by_id
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_search_procedure_by_id_found():
@@ -121,6 +123,7 @@ async def test_search_procedure_by_id_not_found():
 # ==========================================
 # list_procedures_by_org
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_list_procedures_by_org_returns_list():
@@ -153,6 +156,7 @@ async def test_list_procedures_by_org_is_active_false_passes_param():
 # ==========================================
 # update_procedure
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_update_procedure_no_fields_returns_none():
@@ -249,6 +253,7 @@ async def test_update_procedure_price_and_duration():
 # change_procedure_is_active
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_change_procedure_is_active_returns_true():
     mock_conn = _make_conn()
@@ -264,6 +269,7 @@ async def test_change_procedure_is_active_returns_true():
 # ==========================================
 # create_professional_procedure
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_create_professional_procedure_returns_true():
@@ -285,6 +291,7 @@ async def test_create_professional_procedure_returns_true():
 # ==========================================
 # search_professional_procedure_unique
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_search_professional_procedure_unique_found():
@@ -325,6 +332,7 @@ async def test_search_professional_procedure_unique_not_found():
 # list_professional_procedures
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_list_professional_procedures_returns_list():
     rows = [make_fake_pp(), make_fake_pp({"procedure_id": 2})]
@@ -348,6 +356,7 @@ async def test_list_professional_procedures_returns_list():
 # change_pp_is_active
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_change_pp_is_active_returns_true():
     mock_conn = _make_conn()
@@ -369,12 +378,19 @@ async def test_change_pp_is_active_returns_true():
 # check_procedure_access
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_check_procedure_access_root_returns_true():
     """ROOT user must always get access."""
     with (
-        patch("app.api.v1.services.procedure_service.is_root", new=AsyncMock(return_value=True)),
-        patch("app.api.v1.services.procedure_service.is_owner", new=AsyncMock(return_value=False)),
+        patch(
+            "app.api.v1.services.procedure_service.is_root",
+            new=AsyncMock(return_value=True),
+        ),
+        patch(
+            "app.api.v1.services.procedure_service.is_owner",
+            new=AsyncMock(return_value=False),
+        ),
     ):
         result = await check_procedure_access(user_id=1, organization_id=99)
 
@@ -385,8 +401,14 @@ async def test_check_procedure_access_root_returns_true():
 async def test_check_procedure_access_owner_returns_true():
     """OWNER of the correct org must get access."""
     with (
-        patch("app.api.v1.services.procedure_service.is_root", new=AsyncMock(return_value=False)),
-        patch("app.api.v1.services.procedure_service.is_owner", new=AsyncMock(return_value=True)),
+        patch(
+            "app.api.v1.services.procedure_service.is_root",
+            new=AsyncMock(return_value=False),
+        ),
+        patch(
+            "app.api.v1.services.procedure_service.is_owner",
+            new=AsyncMock(return_value=True),
+        ),
     ):
         result = await check_procedure_access(user_id=2, organization_id=10)
 
@@ -397,8 +419,14 @@ async def test_check_procedure_access_owner_returns_true():
 async def test_check_procedure_access_staff_returns_false():
     """STAFF must be denied access to procedure management."""
     with (
-        patch("app.api.v1.services.procedure_service.is_root", new=AsyncMock(return_value=False)),
-        patch("app.api.v1.services.procedure_service.is_owner", new=AsyncMock(return_value=False)),
+        patch(
+            "app.api.v1.services.procedure_service.is_root",
+            new=AsyncMock(return_value=False),
+        ),
+        patch(
+            "app.api.v1.services.procedure_service.is_owner",
+            new=AsyncMock(return_value=False),
+        ),
     ):
         result = await check_procedure_access(user_id=3, organization_id=10)
 

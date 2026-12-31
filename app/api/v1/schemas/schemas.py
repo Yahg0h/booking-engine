@@ -23,6 +23,7 @@ from pydantic import (
 # 1. ENUMS
 # ==========================================
 
+
 class UserRole(str, Enum):
     ROOT = "ROOT"
     OWNER = "OWNER"
@@ -41,9 +42,11 @@ class BlackoutStatus(str, Enum):
     ACCEPTED = "ACCEPTED"
     REJECTED = "REJECTED"
 
+
 # ==========================================
 # 2. ORGANIZATION SCHEMAS
 # ==========================================
+
 
 class OrganizationBase(BaseModel):
     name: str = Field(..., max_length=150)
@@ -83,6 +86,7 @@ class OrganizationResponse(OrganizationBase):
 # 3. ORGANIZATION SETTINGS SCHEMAS
 # ==========================================
 
+
 class OrganizationSettingsBase(BaseModel):
     operating_weekdays: list[int] = Field(...)
     cancellation_buffer_hours: int = Field(...)
@@ -91,7 +95,9 @@ class OrganizationSettingsBase(BaseModel):
     def validate_operating_weekdays(self) -> "OrganizationSettingsBase":
         # Verify if all numbers are between 1 and 7
         if not all(1 <= x <= 7 for x in self.operating_weekdays):
-            raise ValueError("operating_weekdays must contain only values between 1 and 7.")
+            raise ValueError(
+                "operating_weekdays must contain only values between 1 and 7."
+            )
         # Verify if the list is not empty
         if not self.operating_weekdays:
             raise ValueError("operating_weekdays cannot be empty.")
@@ -119,14 +125,19 @@ class OrganizationSettingsUpdate(BaseModel):
     def validate_operating_weekdays(self) -> "OrganizationSettingsUpdate":
         if self.operating_weekdays is not None:
             if not all(1 <= x <= 7 for x in self.operating_weekdays):
-                raise ValueError("operating_weekdays must contain only values between 1 and 7.")
+                raise ValueError(
+                    "operating_weekdays must contain only values between 1 and 7."
+                )
             if not self.operating_weekdays:
                 raise ValueError("operating_weekdays cannot be empty.")
         return self
 
     @model_validator(mode="after")
     def validate_cancellation_buffer(self) -> "OrganizationSettingsUpdate":
-        if self.cancellation_buffer_hours is not None and self.cancellation_buffer_hours <= 0:
+        if (
+            self.cancellation_buffer_hours is not None
+            and self.cancellation_buffer_hours <= 0
+        ):
             raise ValueError("cancellation_buffer_hours must be greater than 0.")
         return self
 
@@ -144,6 +155,7 @@ class OrganizationSettingsResponse(OrganizationSettingsBase):
 # ==========================================
 # 4. USER SCHEMAS
 # ==========================================
+
 
 class UserBase(BaseModel):
     name: str = Field(..., max_length=150)
@@ -203,6 +215,7 @@ class TokenResponse(BaseModel):
 # 5. PROFESSIONAL SCHEMAS
 # ==========================================
 
+
 class ProfessionalBase(BaseModel):
     name: str = Field(..., max_length=150)
     buffer_time_minutes: int = Field(default=0, ge=0)
@@ -237,6 +250,7 @@ class ProfessionalResponse(ProfessionalBase):
 # ==========================================
 # 6. PROCEDURE SCHEMAS
 # ==========================================
+
 
 class ProcedureBase(BaseModel):
     name: str = Field(..., max_length=150)
@@ -273,6 +287,7 @@ class ProcedureResponse(ProcedureBase):
 # 7. PROFESSIONAL-PROCEDURE SCHEMAS
 # ==========================================
 
+
 class ProfessionalProcedureBase(BaseModel):
     professional_id: int
     procedure_id: int
@@ -289,6 +304,7 @@ class ProfessionalProcedureRead(BaseModel):
     organization_id: int
     professional_id: int | None = None
     procedure_id: int | None = None
+
 
 class ProfessionalProcedureUpdate(BaseModel):
     organization_id: int
@@ -309,6 +325,7 @@ class ProfessionalProcedureResponse(ProfessionalProcedureBase):
 # ==========================================
 # 8. WORKING HOURS SCHEMAS
 # ==========================================
+
 
 class WorkingHoursBase(BaseModel):
     weekday: int = Field(..., ge=1, le=7)
@@ -349,6 +366,7 @@ class WorkingHoursResponse(WorkingHoursBase):
 # 9. BLACKOUT SCHEMAS
 # ==========================================
 
+
 class BlackoutBase(BaseModel):
     start_at: datetime
     end_at: datetime
@@ -370,7 +388,7 @@ class BlackoutUpdate(BaseModel):
     start_at: datetime | None = None
     end_at: datetime | None = None
     reason: str = Field(default=None, max_length=255)
-    status: BlackoutStatus| None = None
+    status: BlackoutStatus | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -389,6 +407,7 @@ class BlackoutResponse(BlackoutBase):
 # 10. CUSTOMER SCHEMAS
 # ==========================================
 
+
 class CustomerBase(BaseModel):
     name: str = Field(..., max_length=150)
     email: EmailStr | None = None
@@ -398,7 +417,9 @@ class CustomerBase(BaseModel):
     @model_validator(mode="after")
     def ensure_communication(self) -> "CustomerBase":
         if not self.email and not self.phone:
-            raise ValueError("The customer must have at least one registered contact method.")
+            raise ValueError(
+                "The customer must have at least one registered contact method."
+            )
         return self
 
 
@@ -428,6 +449,7 @@ class CustomerResponse(CustomerBase):
 # ==========================================
 # 11. APPOINTMENT SCHEMAS
 # ==========================================
+
 
 class AppointmentBase(BaseModel):
     customer_id: int
@@ -476,6 +498,7 @@ class AppointmentReschedule(BaseModel):
 # 12. AUDIT LOG SCHEMAS
 # ==========================================
 
+
 class AuditLogBase(BaseModel):
     action: str = Field(..., max_length=100)
     entity_type: str = Field(..., max_length=100)
@@ -504,6 +527,7 @@ class AuditLogResponse(AuditLogBase):
 # 13. WAITLIST SCHEMAS
 # ==========================================
 
+
 class WaitlistEntryCreate(BaseModel):
     professional_id: int
     customer_id: int
@@ -513,8 +537,11 @@ class WaitlistEntryCreate(BaseModel):
     @classmethod
     def require_timezone(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-            raise ValueError("start_at must include an explicit timezone offset (e.g. Z or +00:00).")
+            raise ValueError(
+                "start_at must include an explicit timezone offset (e.g. Z or +00:00)."
+            )
         return value
+
 
 class WaitlistOfferConfirm(BaseModel):
     procedure_id: int

@@ -1,4 +1,4 @@
-﻿"""
+"""
 Integration tests for /v1/appointments routes.
 
 Golden Rule for routes that use engine.begin() + internal search_*():
@@ -7,7 +7,7 @@ Golden Rule for routes that use engine.begin() + internal search_*():
     avoiding the double-connection conflict (AttributeError: 'copy').
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -47,6 +47,7 @@ original_search_customer_by_id = customer_service.search_customer_by_id
 # POST /v1/appointments
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_appointment_success(client):
     root = await api_register_root(client)
@@ -54,23 +55,35 @@ async def test_create_appointment_success(client):
     setup = await setup_appointment_prerequisites(client, root_headers)
 
     # Next Monday at 10:00 AM
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     days_ahead = (7 - now.weekday()) % 7 + 7  # ensure next week
-    target_date = (now + timedelta(days=days_ahead)).replace(hour=10, minute=0, second=0, microsecond=0)
+    target_date = (now + timedelta(days=days_ahead)).replace(
+        hour=10, minute=0, second=0, microsecond=0
+    )
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
-        response = await client.post("/v1/appointments", json={
-            "organization_id": setup["org_id"],
-            "customer_id": setup["cust_id"],
-            "professional_id": setup["prof_id"],
-            "procedure_id": setup["proc_id"],
-            "start_at": target_date.isoformat(),
-            "status": "SCHEDULED",
-            "notes": "First appointment test",
-        }, headers=setup["owner_headers"])
+        response = await client.post(
+            "/v1/appointments",
+            json={
+                "organization_id": setup["org_id"],
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "start_at": target_date.isoformat(),
+                "status": "SCHEDULED",
+                "notes": "First appointment test",
+            },
+            headers=setup["owner_headers"],
+        )
 
     assert response.status_code == 201
     assert "successfully created" in response.json()["message"]
@@ -85,14 +98,18 @@ async def test_create_appointment_missing_entities_returns_404(client):
     now = datetime.now()
     future = (now + timedelta(days=5)).strftime("%Y-%m-%dT10:00:00")
 
-    response = await client.post("/v1/appointments", json={
-        "organization_id": setup["org_id"],
-        "customer_id": setup["cust_id"],
-        "professional_id": 99999,  # non-existent professional
-        "procedure_id": setup["proc_id"],
-        "start_at": future,
-        "status": "SCHEDULED",
-    }, headers=setup["owner_headers"])
+    response = await client.post(
+        "/v1/appointments",
+        json={
+            "organization_id": setup["org_id"],
+            "customer_id": setup["cust_id"],
+            "professional_id": 99999,  # non-existent professional
+            "procedure_id": setup["proc_id"],
+            "start_at": future,
+            "status": "SCHEDULED",
+        },
+        headers=setup["owner_headers"],
+    )
 
     assert response.status_code == 404
 
@@ -103,41 +120,58 @@ async def test_create_appointment_past_date_returns_422(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    past_date = (datetime.now(timezone.utc) - timedelta(days=5)).replace(
-        hour=10, minute=0, second=0, microsecond=0
-    ).isoformat()
+    past_date = (
+        (datetime.now(UTC) - timedelta(days=5))
+        .replace(hour=10, minute=0, second=0, microsecond=0)
+        .isoformat()
+    )
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
-        response = await client.post("/v1/appointments", json={
-            "organization_id": setup["org_id"],
-            "customer_id": setup["cust_id"],
-            "professional_id": setup["prof_id"],
-            "procedure_id": setup["proc_id"],
-            "start_at": past_date,
-            "status": "SCHEDULED",
-        }, headers=setup["owner_headers"])
+        response = await client.post(
+            "/v1/appointments",
+            json={
+                "organization_id": setup["org_id"],
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "start_at": past_date,
+                "status": "SCHEDULED",
+            },
+            headers=setup["owner_headers"],
+        )
 
     assert response.status_code == 422
 
 
 @pytest.mark.asyncio
 async def test_create_appointment_no_token_returns_401(client):
-    response = await client.post("/v1/appointments", json={
-        "organization_id": 1,
-        "customer_id": 1,
-        "professional_id": 1,
-        "procedure_id": 1,
-        "start_at": "2099-01-01T10:00:00",
-        "status": "SCHEDULED",
-    })
+    response = await client.post(
+        "/v1/appointments",
+        json={
+            "organization_id": 1,
+            "customer_id": 1,
+            "professional_id": 1,
+            "procedure_id": 1,
+            "start_at": "2099-01-01T10:00:00",
+            "status": "SCHEDULED",
+        },
+    )
     assert response.status_code == 401
 
 
 @pytest.mark.asyncio
-async def test_patch_appointment_with_aware_microseconds_normalizes_and_avoids_type_error(client):
+async def test_patch_appointment_with_aware_microseconds_normalizes_and_avoids_type_error(
+    client,
+):
     """
     Reschedule / PATCH: Sending a timezone-aware start_at with microseconds
     must not raise TypeError when compared against UTC-naive `now`, must return 200,
@@ -148,15 +182,19 @@ async def test_patch_appointment_with_aware_microseconds_normalizes_and_avoids_t
     setup = await setup_appointment_prerequisites(client, root_headers)
 
     # Create initial appointment at 14:00 UTC (3 days ahead)
-    initial_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=14, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=3)
-    )
+    initial_start = datetime.now(UTC).replace(
+        hour=14, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=3)
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         create_resp = await client.post(
             "/v1/appointments",
@@ -188,18 +226,26 @@ async def test_patch_appointment_with_aware_microseconds_normalizes_and_avoids_t
     # PATCH with timezone-aware UTC-3 datetime containing microseconds
     # 08:00 UTC-3 == 11:00 UTC (clean slot before the 14:00 appointment)
     tz_sp = timezone(timedelta(hours=-3))
-    new_start_sp = (
-        datetime.now(tz_sp)
-        .replace(hour=8, minute=0, second=0, microsecond=987654)
-        + timedelta(days=3)
-    )
+    new_start_sp = datetime.now(tz_sp).replace(
+        hour=8, minute=0, second=0, microsecond=987654
+    ) + timedelta(days=3)
     expected_utc_naive = normalize_start_at(new_start_sp)
     expected_end_utc_naive = expected_utc_naive + timedelta(minutes=30)
 
     with (
-        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route,
+            "search_appointment_by_id",
+            new=search_appointment_as_dict,
+        ),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         patch_resp = await client.patch(
             f"/v1/appointments/{appt_id}",
@@ -236,6 +282,7 @@ async def test_patch_appointment_with_aware_microseconds_normalizes_and_avoids_t
 # GET /v1/appointments
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_list_appointments_success(client):
     root = await api_register_root(client)
@@ -244,7 +291,7 @@ async def test_list_appointments_success(client):
 
     response = await client.get(
         f"/v1/appointments?organization_id={setup['org_id']}",
-        headers=setup["owner_headers"]
+        headers=setup["owner_headers"],
     )
 
     assert response.status_code == 200
@@ -261,6 +308,7 @@ async def test_list_appointments_no_token_returns_401(client):
 # GET /v1/appointments/{id}
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_appointment_by_id_not_found_returns_404(client):
     root = await api_register_root(client)
@@ -273,6 +321,7 @@ async def test_get_appointment_by_id_not_found_returns_404(client):
 # ==========================================
 # DELETE /v1/appointments/{id}  (Cancel)
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_cancel_appointment_not_found_returns_404(client):

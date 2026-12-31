@@ -37,6 +37,7 @@ def select_next_eligible_entry(
 
     return min(eligible, key=lambda e: (e["joined_at"], e["id"]))
 
+
 def resolve_offer_expiration(
     entry: dict[str, Any],
     *,
@@ -93,6 +94,7 @@ def resolve_offer_expiration(
         "viewed_at": None,
     }
 
+
 class SlotState(StrEnum):
     """Represents the possible states of an appointment slot."""
 
@@ -133,6 +135,7 @@ def resolve_slot_status(
         return SlotState.BLOCKED
 
     return SlotState.FREE
+
 
 class WaitlistRuleError(ValueError):
     """
@@ -219,6 +222,7 @@ def build_new_waitlist_entry(
         "exit_reason": None,
     }
 
+
 def build_waitlist_entry_removal(
     entry: dict[str, Any],
 ) -> dict[str, Any]:
@@ -255,6 +259,7 @@ def build_waitlist_entry_removal(
         "next_offer_at": None,
     }
 
+
 def build_waitlist_offer(
     entry: dict[str, Any],
     *,
@@ -286,6 +291,7 @@ def build_waitlist_offer(
         "expires_at": now + timedelta(minutes=offer_minutes),
         "viewed_at": None,
     }
+
 
 def validate_offer_confirmation(
     entry: dict[str, Any],
@@ -344,12 +350,15 @@ def validate_offer_confirmation(
         "next_offer_at": None,
     }
 
-NOTIFIABLE_EXIT_REASONS: frozenset[str] = frozenset({
-    "SLOT_BOOKED",
-    "SCHEDULE_CANCELLED",
-    "MAX_ATTEMPTS_REACHED",
-    "MAX_UNVIEWED_REACHED",
-})
+
+NOTIFIABLE_EXIT_REASONS: frozenset[str] = frozenset(
+    {
+        "SLOT_BOOKED",
+        "SCHEDULE_CANCELLED",
+        "MAX_ATTEMPTS_REACHED",
+        "MAX_UNVIEWED_REACHED",
+    }
+)
 
 
 def compute_offer_seconds_remaining(expires_at: datetime, now: datetime) -> int:
@@ -412,7 +421,10 @@ def validate_waitlist_notice_mark(entry: dict[str, Any]) -> None:
     """
     status = entry.get("status")
     exit_reason = entry.get("exit_reason")
-    if status not in {"CLOSED", "CANCELLED"} or exit_reason not in NOTIFIABLE_EXIT_REASONS:
+    if (
+        status not in {"CLOSED", "CANCELLED"}
+        or exit_reason not in NOTIFIABLE_EXIT_REASONS
+    ):
         raise WaitlistRuleError(
             "ENTRY_NOT_NOTIFIABLE",
             "This waitlist entry does not qualify for customer notification.",

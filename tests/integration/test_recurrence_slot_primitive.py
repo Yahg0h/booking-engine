@@ -5,7 +5,7 @@ Integration tests for the atomic slot creation primitive:
   (`ValueError`), and invalidating cache per committed item.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -21,7 +21,9 @@ from tests.integration.helpers import setup_appointment_prerequisites
 
 
 @pytest.mark.asyncio
-async def test_create_slot_atomically_in_loop_isolates_conflicts_and_domain_errors(client):
+async def test_create_slot_atomically_in_loop_isolates_conflicts_and_domain_errors(
+    client,
+):
     """
     Calling `create_slot_atomically` sequentially across multiple dates:
     - Commits valid slots independently.
@@ -32,7 +34,7 @@ async def test_create_slot_atomically_in_loop_isolates_conflicts_and_domain_erro
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    base_day = (datetime.now(timezone.utc) + timedelta(days=35)).replace(
+    base_day = (datetime.now(UTC) + timedelta(days=35)).replace(
         hour=10, minute=0, second=0, microsecond=0, tzinfo=None
     )
     slot_1 = base_day
@@ -80,9 +82,21 @@ async def test_create_slot_atomically_in_loop_isolates_conflicts_and_domain_erro
             )
             created_ids.append(int(appt_id))
         except SlotConflictError as exc:
-            conflicts.append({"start_at": candidate_dt.isoformat(), "reason": "SLOT_CONFLICT", "detail": str(exc)})
+            conflicts.append(
+                {
+                    "start_at": candidate_dt.isoformat(),
+                    "reason": "SLOT_CONFLICT",
+                    "detail": str(exc),
+                }
+            )
         except ValueError as exc:
-            conflicts.append({"start_at": candidate_dt.isoformat(), "reason": "DOMAIN_RULE", "detail": str(exc)})
+            conflicts.append(
+                {
+                    "start_at": candidate_dt.isoformat(),
+                    "reason": "DOMAIN_RULE",
+                    "detail": str(exc),
+                }
+            )
 
     assert len(created_ids) == 2
     assert [c["reason"] for c in conflicts] == ["SLOT_CONFLICT", "DOMAIN_RULE"]

@@ -115,7 +115,9 @@ async def test_concurrent_cross_professional_locks_never_deadlock(client):
             return "ok"
 
     try:
-        results = await asyncio.gather(tx_forward(), tx_reverse(), return_exceptions=True)
+        results = await asyncio.gather(
+            tx_forward(), tx_reverse(), return_exceptions=True
+        )
         for res in results:
             if isinstance(res, OperationalError):
                 error_code = res.orig.args[0] if getattr(res.orig, "args", ()) else None
@@ -126,8 +128,11 @@ async def test_concurrent_cross_professional_locks_never_deadlock(client):
         await engine_1.dispose()
         await engine_2.dispose()
 
+
 @pytest.mark.asyncio
-async def test_unordered_cross_professional_locks_control_triggers_deadlock_or_timeout(client):
+async def test_unordered_cross_professional_locks_control_triggers_deadlock_or_timeout(
+    client,
+):
     """
     Control test for deadlock prevention:
     When two transactions acquire locks in opposite orders (A -> B vs B -> A)
@@ -171,7 +176,9 @@ async def test_unordered_cross_professional_locks_control_triggers_deadlock_or_t
             )
 
     try:
-        results = await asyncio.gather(tx_a_then_b(), tx_b_then_a(), return_exceptions=True)
+        results = await asyncio.gather(
+            tx_a_then_b(), tx_b_then_a(), return_exceptions=True
+        )
         error_codes = [
             res.orig.args[0]
             for res in results

@@ -20,6 +20,7 @@ async def _run_with_dedicated_engine() -> dict[str, int]:
     finally:
         await worker_engine.dispose()
 
+
 @celery_app.task(name="app.worker.tasks.waitlist_tasks.expire_overdue_offers_task")
 def expire_overdue_offers_task() -> dict[str, int]:
     """

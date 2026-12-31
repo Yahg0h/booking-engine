@@ -8,7 +8,7 @@ Integration tests for Error Translation:
 
 import asyncio
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -40,11 +40,9 @@ async def test_redis_lock_held_returns_409_immediately(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=5)
-    )
+    target_start = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=5)
     lock_key = slot_lock.slot_lock_key(setup["prof_id"], target_start)
 
     # Pre-acquire the Redis lock to simulate an in-flight concurrent request
@@ -54,8 +52,16 @@ async def test_redis_lock_held_returns_409_immediately(client):
     try:
         start_time = time.monotonic()
         with (
-            patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-            patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+            patch.object(
+                appointments_route,
+                "search_procedure_by_id",
+                new=search_procedure_as_dict,
+            ),
+            patch.object(
+                appointments_route,
+                "search_professional_by_id",
+                new=search_professional_as_dict,
+            ),
         ):
             resp = await client.post(
                 "/v1/appointments",
@@ -76,6 +82,7 @@ async def test_redis_lock_held_returns_409_immediately(client):
     finally:
         slot_lock.release(lock_key, held_token)
 
+
 @pytest.mark.asyncio
 async def test_mysql_1062_duplicate_entry_translates_to_409(client):
     """
@@ -86,15 +93,19 @@ async def test_mysql_1062_duplicate_entry_translates_to_409(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=11, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=6)
-    )
+    target_start = datetime.now(UTC).replace(
+        hour=11, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=6)
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         # First booking succeeds (201)
         first_resp = await client.post(
@@ -131,8 +142,11 @@ async def test_mysql_1062_duplicate_entry_translates_to_409(client):
 
     assert second_resp.status_code == 409
 
+
 @pytest.mark.asyncio
-async def test_mysql_1205_lock_wait_timeout_translates_to_409_in_appointments_and_waitlist(client):
+async def test_mysql_1205_lock_wait_timeout_translates_to_409_in_appointments_and_waitlist(
+    client,
+):
     """
     (1205): When another DB transaction holds FOR UPDATE on the professional row,
     requests hitting InnoDB lock wait timeout (1205) return 409 Conflict instead of 500.
@@ -141,11 +155,9 @@ async def test_mysql_1205_lock_wait_timeout_translates_to_409_in_appointments_an
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=14, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=7)
-    )
+    target_start = datetime.now(UTC).replace(
+        hour=14, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=7)
 
     holder_engine = create_async_engine(DATABASE_URL, poolclass=NullPool)
     register_lock_wait_timeout(holder_engine)
@@ -172,7 +184,7 @@ async def test_mysql_1205_lock_wait_timeout_translates_to_409_in_appointments_an
             json={
                 "professional_id": setup["prof_id"],
                 "customer_id": setup["cust_id"],
-                "start_at": target_start.replace(tzinfo=timezone.utc).isoformat(),
+                "start_at": target_start.replace(tzinfo=UTC).isoformat(),
             },
             headers=setup["owner_headers"],
         )
@@ -180,8 +192,16 @@ async def test_mysql_1205_lock_wait_timeout_translates_to_409_in_appointments_an
 
         # Test POST /v1/appointments hitting 1205 (with lock_professional active) -> must return 409
         with (
-            patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-            patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+            patch.object(
+                appointments_route,
+                "search_procedure_by_id",
+                new=search_procedure_as_dict,
+            ),
+            patch.object(
+                appointments_route,
+                "search_professional_by_id",
+                new=search_professional_as_dict,
+            ),
         ):
             appt_resp = await client.post(
                 "/v1/appointments",
@@ -201,6 +221,7 @@ async def test_mysql_1205_lock_wait_timeout_translates_to_409_in_appointments_an
         await holder_task
         await holder_engine.dispose()
 
+
 @pytest.mark.asyncio
 async def test_route_translates_1213_deadlock_to_409(client):
     """
@@ -215,21 +236,27 @@ async def test_route_translates_1213_deadlock_to_409(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=45)
-    )
+    target_start = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=45)
 
     deadlock_exc = OperationalError(
         "UPDATE professionals ...",
         {},
-        pymysql.err.OperationalError(1213, "Deadlock found when trying to get lock; try restarting transaction"),
+        pymysql.err.OperationalError(
+            1213, "Deadlock found when trying to get lock; try restarting transaction"
+        ),
     )
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
         patch(
             "app.api.v1.services.availability_service.availability_service",
             new=AsyncMock(side_effect=deadlock_exc),

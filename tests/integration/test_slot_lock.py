@@ -1,12 +1,12 @@
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 from app.api.v1.services.cache_service import redis_client
 from app.api.v1.services.slot_lock import acquire, release, slot_lock_key
 
 
 def test_slot_lock_key_same_instant_across_timezones():
-    dt_utc = datetime(2026, 12, 28, 15, 0, 0, tzinfo=timezone.utc)
+    dt_utc = datetime(2026, 12, 28, 15, 0, 0, tzinfo=UTC)
     dt_naive = datetime(2026, 12, 28, 15, 0, 0)
     dt_sp = datetime(2026, 12, 28, 12, 0, 0, tzinfo=timezone(timedelta(hours=-3)))
     dt_tokyo = datetime(2026, 12, 29, 0, 0, 0, tzinfo=timezone(timedelta(hours=9)))
