@@ -376,7 +376,17 @@ This starts six services:
 
 The Redis service requires a password (`REDIS_PASSWORD`). The `db` and `redis` services are not published to the host by `compose.yaml`; they are reachable only from the other containers on the Compose network.
 
-For local development, `compose.override.yaml` publishes ports `3306` and `6379` to the host, so you can connect with a client or run the test suite from your machine. Compose loads this file automatically. To run without the published ports, use only the base file:
+For local development, `compose.override.yaml` is loaded automatically by `docker compose up` and binds ports `3306` and `6379` exclusively to `127.0.0.1` (localhost). This keeps MySQL and Redis unreachable from the external network while allowing you to run the test suite from your machine or inspect the database with a desktop SQL client (note that any user with shell access on the host can reach `127.0.0.1`).
+
+To connect with a desktop SQL client (such as **DBeaver**, **TablePlus**, or **DataGrip**) in local development, use:
+- **Host:** `127.0.0.1`
+- **Port:** `3306`
+- **Database:** `booking_engine` (from `DB_NAME` in `.env`)
+- **Username / Password:** `DB_USER` and `DB_PASSWORD` from `.env`
+
+> Outside local development, avoid connecting with `root` or the application write user. Instead, create a dedicated read-only user via `GRANT SELECT ON booking_engine.* TO 'readonly_viewer'@'127.0.0.1'` for manual inspection.
+
+To run the stack without publishing any database or Redis ports even to `localhost` (recommended for production deployments), pass only the base file:
 
 ```bash
 docker compose -f compose.yaml up -d --build
@@ -1601,14 +1611,14 @@ pip install cryptography
 
 ### Tests failing locally
 
-Ensure MySQL and Redis are running and reachable from your machine. The test suite connects to `localhost`, so the ports must be published. With `compose.override.yaml` in place, Compose publishes them automatically:
+Ensure MySQL and Redis are running and reachable from your machine. With `compose.override.yaml` loaded by default, Compose publishes ports `3306` and `6379` on `127.0.0.1`:
 
 ```bash
 docker compose up db redis -d
 python -m pytest tests/ -v
 ```
 
-If you see `Connection refused` on ports `3306` or `6379`, check that `compose.override.yaml` exists and that the containers are running with `docker compose ps`.
+If you see `Connection refused` on `127.0.0.1:3306` or `127.0.0.1:6379`, check that `compose.override.yaml` is present and that the containers are running with `docker compose ps`.
 
 ### `NOAUTH` or `WRONGPASS` from Redis
 
