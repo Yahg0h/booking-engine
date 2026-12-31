@@ -80,7 +80,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         if is_critical and not idempotency_key:
             return JSONResponse(
                 status_code=400,
-                content={"error": "Idempotent-Key header is required for this operation"}
+                content={
+                    "error": "Idempotent-Key header is required for this operation"
+                },
             )
 
         # If it isn't critical and doesn't have a key, let it go
@@ -92,24 +94,20 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             auth_header = request.headers.get("Authorization")
             if not auth_header:
                 return JSONResponse(
-                    status_code=401,
-                    content={"error": "Missing Authorization header"}
+                    status_code=401, content={"error": "Missing Authorization header"}
                 )
 
             parts = auth_header.split()
             if len(parts) != 2 or parts[0] != "Bearer":
                 return JSONResponse(
                     status_code=401,
-                    content={"error": "Invalid Authorization header format"}
+                    content={"error": "Invalid Authorization header format"},
                 )
 
             token = parts[1]
             user_id = decode_token(token)
         except ValueError as e:
-            return JSONResponse(
-                status_code=401,
-                content={"error": str(e)}
-            )
+            return JSONResponse(status_code=401, content={"error": str(e)})
 
         # Get organization_id from user
         try:
@@ -117,8 +115,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             org_id = user["organization_id"]
         except Exception:
             return JSONResponse(
-                status_code=500,
-                content={"error": "Failed to fetch user organization"}
+                status_code=500, content={"error": "Failed to fetch user organization"}
             )
 
         # Check if it was already processed
@@ -130,7 +127,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             if exists:
                 return JSONResponse(
                     status_code=cached_response["status_code"],
-                    content=cached_response["body"]
+                    content=cached_response["body"],
                 )
         except Exception:
             # ==== STRUCTURED LOGGING ====
@@ -164,7 +161,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 org_id,
                 idempotency_key,
                 response.status_code,
-                response_body
+                response_body,
             )
         except Exception:
             # ==== STRUCTURED LOGGING ====
@@ -178,5 +175,5 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             content=body_bytes,
             status_code=response.status_code,
             headers=dict(response.headers),
-            media_type=response.media_type
+            media_type=response.media_type,
         )

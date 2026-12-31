@@ -19,7 +19,7 @@ async def log_action(
     old_values: dict | None,
     new_values: dict | None,
     metadata: dict | None,
-    ip_address: str | None
+    ip_address: str | None,
 ) -> int:
     """
     Records an audit log entry for a system action.
@@ -49,9 +49,20 @@ async def log_action(
         INSERT INTO audit_logs (organization_id, actor_user_id, action, entity_type, entity_id, old_values, new_values, metadata, ip_address)
         VALUES (:organization_id, :actor_user_id, :action, :entity_type, :entity_id, :old_values, :new_values, :metadata, :ip_address)
         """
-        await conn.execute(text(insert_query), {"organization_id": organization_id, "actor_user_id": actor_user_id, "action": action,
-                                                "entity_type": entity_type, "entity_id": entity_id, "old_values": old_values_json,
-                                                "new_values": new_values_json, "metadata": metadata_json, "ip_address": ip_address})
+        await conn.execute(
+            text(insert_query),
+            {
+                "organization_id": organization_id,
+                "actor_user_id": actor_user_id,
+                "action": action,
+                "entity_type": entity_type,
+                "entity_id": entity_id,
+                "old_values": old_values_json,
+                "new_values": new_values_json,
+                "metadata": metadata_json,
+                "ip_address": ip_address,
+            },
+        )
 
         # Get the id of the recently created log
         search_query = """
@@ -60,19 +71,31 @@ async def log_action(
         new_values = :new_values AND metadata = :metadata AND ip_address = :ip_address
         ORDER BY id DESC LIMIT 1
         """
-        query = await conn.execute(text(search_query), {"organization_id": organization_id, "actor_user_id": actor_user_id, "action": action,
-                                                "entity_type": entity_type, "entity_id": entity_id, "old_values": old_values_json,
-                                                "new_values": new_values_json, "metadata": metadata_json, "ip_address": ip_address})
+        query = await conn.execute(
+            text(search_query),
+            {
+                "organization_id": organization_id,
+                "actor_user_id": actor_user_id,
+                "action": action,
+                "entity_type": entity_type,
+                "entity_id": entity_id,
+                "old_values": old_values_json,
+                "new_values": new_values_json,
+                "metadata": metadata_json,
+                "ip_address": ip_address,
+            },
+        )
         recent_log_id = query.scalar()
 
         return recent_log_id
+
 
 async def get_audit_logs(
     limit: int = 100,
     offset: int = 0,
     actor_user_id: int | None = None,
     entity_type: str | None = None,
-    action: str | None = None
+    action: str | None = None,
 ) -> list[dict]:
     """
     Fetches audit logs using optional filters.
@@ -106,7 +129,9 @@ async def get_audit_logs(
     # Connect to database
     async with engine.connect() as conn:
         # Get log info for each audit log found (for those that fall under the selected filters)
-        paginated_query = query + " ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+        paginated_query = (
+            query + " ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+        )
         params["limit"] = limit
         params["offset"] = offset
 
@@ -118,6 +143,7 @@ async def get_audit_logs(
 
     # Return the list with all info (log_list)
     return log_list
+
 
 # Utility functions related to audit_service
 def get_ip_from_request(request) -> str | None:
@@ -143,6 +169,7 @@ def get_ip_from_request(request) -> str | None:
     # If nothing works and IP can't be found, return None
     return None
 
+
 def sanitize_audit_values(data: dict | None) -> dict | None:
     """
     Removes sensitive values from audit payloads before logging.
@@ -159,6 +186,7 @@ def sanitize_audit_values(data: dict | None) -> dict | None:
     sanitized = data.copy()
     sanitized.pop("password_hash", None)
     return sanitized
+
 
 async def log_action_with_conn(
     conn: AsyncConnection,
@@ -196,9 +224,15 @@ async def log_action_with_conn(
             "action": action,
             "entity_type": entity_type,
             "entity_id": entity_id,
-            "old_values": json.dumps(old_values, default=str) if old_values is not None else None,
-            "new_values": json.dumps(new_values, default=str) if new_values is not None else None,
-            "metadata": json.dumps(metadata, default=str) if metadata is not None else None,
+            "old_values": json.dumps(old_values, default=str)
+            if old_values is not None
+            else None,
+            "new_values": json.dumps(new_values, default=str)
+            if new_values is not None
+            else None,
+            "metadata": json.dumps(metadata, default=str)
+            if metadata is not None
+            else None,
             "ip_address": ip_address,
         },
     )

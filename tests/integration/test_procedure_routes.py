@@ -1,4 +1,4 @@
-﻿"""
+"""
 Integration tests for /v1/procedures routes.
 
 Golden Rule for routes that use engine.begin() + internal search_*():
@@ -39,7 +39,10 @@ async def search_procedure_as_dict(id: int):
 # HELPERS
 # ==========================================
 
-async def api_create_procedure(client, owner_headers: dict, org_id: int, **overrides) -> dict:
+
+async def api_create_procedure(
+    client, owner_headers: dict, org_id: int, **overrides
+) -> dict:
     """Helper to create a procedure under an org."""
     payload = {
         "organization_id": org_id,
@@ -62,20 +65,25 @@ async def api_create_procedure(client, owner_headers: dict, org_id: int, **overr
 # POST /v1/procedures
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_procedure_as_owner_success(client):
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
 
-    response = await client.post("/v1/procedures", json={
-        "organization_id": data["org"]["id"],
-        "name": unique_name("Haircut"),
-        "description": "A classic haircut",
-        "duration_minutes": 30,
-        "price": "50.00",
-        "is_active": True,
-    }, headers=data["owner_headers"])
+    response = await client.post(
+        "/v1/procedures",
+        json={
+            "organization_id": data["org"]["id"],
+            "name": unique_name("Haircut"),
+            "description": "A classic haircut",
+            "duration_minutes": 30,
+            "price": "50.00",
+            "is_active": True,
+        },
+        headers=data["owner_headers"],
+    )
     assert response.status_code == 201
     assert "ProcedureID" in response.json()["message"]
 
@@ -86,25 +94,32 @@ async def test_create_procedure_as_root_success(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     org = await api_create_org(client, root_headers)
 
-    response = await client.post("/v1/procedures", json={
-        "organization_id": org["id"],
-        "name": unique_name("Root Proc"),
-        "duration_minutes": 60,
-        "price": "100.00",
-        "is_active": True,
-    }, headers=root_headers)
+    response = await client.post(
+        "/v1/procedures",
+        json={
+            "organization_id": org["id"],
+            "name": unique_name("Root Proc"),
+            "duration_minutes": 60,
+            "price": "100.00",
+            "is_active": True,
+        },
+        headers=root_headers,
+    )
     assert response.status_code == 201
 
 
 @pytest.mark.asyncio
 async def test_create_procedure_no_token_returns_401(client):
-    response = await client.post("/v1/procedures", json={
-        "organization_id": 1,
-        "name": "Ghost Proc",
-        "duration_minutes": 30,
-        "price": "0.00",
-        "is_active": True,
-    })
+    response = await client.post(
+        "/v1/procedures",
+        json={
+            "organization_id": 1,
+            "name": "Ghost Proc",
+            "duration_minutes": 30,
+            "price": "0.00",
+            "is_active": True,
+        },
+    )
     assert response.status_code == 401
 
 
@@ -116,13 +131,17 @@ async def test_create_procedure_wrong_org_returns_403(client):
     data_a = await setup_org_with_owner(client, root_headers)
     org_b = await api_create_org(client, root_headers)
 
-    response = await client.post("/v1/procedures", json={
-        "organization_id": org_b["id"],
-        "name": unique_name("Intruder Proc"),
-        "duration_minutes": 30,
-        "price": "50.00",
-        "is_active": True,
-    }, headers=data_a["owner_headers"])
+    response = await client.post(
+        "/v1/procedures",
+        json={
+            "organization_id": org_b["id"],
+            "name": unique_name("Intruder Proc"),
+            "duration_minutes": 30,
+            "price": "50.00",
+            "is_active": True,
+        },
+        headers=data_a["owner_headers"],
+    )
     assert response.status_code == 403
 
 
@@ -133,19 +152,24 @@ async def test_create_procedure_invalid_duration_returns_422(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data = await setup_org_with_owner(client, root_headers)
 
-    response = await client.post("/v1/procedures", json={
-        "organization_id": data["org"]["id"],
-        "name": unique_name("BadDuration"),
-        "duration_minutes": 0,   # invalid: must be > 0
-        "price": "50.00",
-        "is_active": True,
-    }, headers=data["owner_headers"])
+    response = await client.post(
+        "/v1/procedures",
+        json={
+            "organization_id": data["org"]["id"],
+            "name": unique_name("BadDuration"),
+            "duration_minutes": 0,  # invalid: must be > 0
+            "price": "50.00",
+            "is_active": True,
+        },
+        headers=data["owner_headers"],
+    )
     assert response.status_code == 422
 
 
 # ==========================================
 # GET /v1/procedures/organization/{id}  (public)
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_get_procedures_by_organization_success(client):
@@ -183,6 +207,7 @@ async def test_get_procedures_by_organization_is_active_false(client):
 # GET /v1/procedures/{id}  (public)
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_procedure_by_id_success(client):
     root = await api_register_root(client)
@@ -190,7 +215,9 @@ async def test_get_procedure_by_id_success(client):
     data = await setup_org_with_owner(client, root_headers)
     proc = await api_create_procedure(client, data["owner_headers"], data["org"]["id"])
 
-    with patch.object(procedures_route, "search_procedure_by_id", new=search_procedure_as_dict):
+    with patch.object(
+        procedures_route, "search_procedure_by_id", new=search_procedure_as_dict
+    ):
         response = await client.get(f"/v1/procedures/{proc['id']}")
 
     assert response.status_code == 200
@@ -209,6 +236,7 @@ async def test_get_procedure_by_id_not_found_returns_404(client):
 # PATCH /v1/procedures/{id}
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_update_procedure_as_owner_success(client):
     root = await api_register_root(client)
@@ -216,11 +244,13 @@ async def test_update_procedure_as_owner_success(client):
     data = await setup_org_with_owner(client, root_headers)
     proc = await api_create_procedure(client, data["owner_headers"], data["org"]["id"])
 
-    with patch.object(procedures_route, "search_procedure_by_id", new=search_procedure_as_dict):
+    with patch.object(
+        procedures_route, "search_procedure_by_id", new=search_procedure_as_dict
+    ):
         response = await client.patch(
             f"/v1/procedures/{proc['id']}",
             json={"name": unique_name("Updated Proc")},
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
     assert response.status_code == 200
 
@@ -232,11 +262,13 @@ async def test_update_procedure_as_root_success(client):
     data = await setup_org_with_owner(client, root_headers)
     proc = await api_create_procedure(client, data["owner_headers"], data["org"]["id"])
 
-    with patch.object(procedures_route, "search_procedure_by_id", new=search_procedure_as_dict):
+    with patch.object(
+        procedures_route, "search_procedure_by_id", new=search_procedure_as_dict
+    ):
         response = await client.patch(
             f"/v1/procedures/{proc['id']}",
             json={"name": unique_name("Root Updated"), "price": "99.99"},
-            headers=root_headers
+            headers=root_headers,
         )
     assert response.status_code == 200
 
@@ -247,9 +279,7 @@ async def test_update_procedure_not_found_returns_404(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
 
     response = await client.patch(
-        "/v1/procedures/99999",
-        json={"name": "Ghost"},
-        headers=root_headers
+        "/v1/procedures/99999", json={"name": "Ghost"}, headers=root_headers
     )
     assert response.status_code == 404
 
@@ -267,13 +297,17 @@ async def test_update_procedure_wrong_org_returns_403(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data_a = await setup_org_with_owner(client, root_headers)
     data_b = await setup_org_with_owner(client, root_headers)
-    proc_b = await api_create_procedure(client, data_b["owner_headers"], data_b["org"]["id"])
+    proc_b = await api_create_procedure(
+        client, data_b["owner_headers"], data_b["org"]["id"]
+    )
 
-    with patch.object(procedures_route, "search_procedure_by_id", new=search_procedure_as_dict):
+    with patch.object(
+        procedures_route, "search_procedure_by_id", new=search_procedure_as_dict
+    ):
         response = await client.patch(
             f"/v1/procedures/{proc_b['id']}",
             json={"name": "Hijacked"},
-            headers=data_a["owner_headers"]
+            headers=data_a["owner_headers"],
         )
     assert response.status_code == 403
 
@@ -289,11 +323,13 @@ async def test_update_procedure_is_active_false_deactivates(client):
     data = await setup_org_with_owner(client, root_headers)
     proc = await api_create_procedure(client, data["owner_headers"], data["org"]["id"])
 
-    with patch.object(procedures_route, "search_procedure_by_id", new=search_procedure_as_dict):
+    with patch.object(
+        procedures_route, "search_procedure_by_id", new=search_procedure_as_dict
+    ):
         response = await client.patch(
             f"/v1/procedures/{proc['id']}",
             json={"is_active": False},
-            headers=data["owner_headers"]
+            headers=data["owner_headers"],
         )
     assert response.status_code == 200
 
@@ -302,6 +338,7 @@ async def test_update_procedure_is_active_false_deactivates(client):
 # DELETE /v1/procedures/{id}
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_delete_procedure_as_owner_success(client):
     root = await api_register_root(client)
@@ -309,10 +346,11 @@ async def test_delete_procedure_as_owner_success(client):
     data = await setup_org_with_owner(client, root_headers)
     proc = await api_create_procedure(client, data["owner_headers"], data["org"]["id"])
 
-    with patch.object(procedures_route, "search_procedure_by_id", new=search_procedure_as_dict):
+    with patch.object(
+        procedures_route, "search_procedure_by_id", new=search_procedure_as_dict
+    ):
         response = await client.delete(
-            f"/v1/procedures/{proc['id']}",
-            headers=data["owner_headers"]
+            f"/v1/procedures/{proc['id']}", headers=data["owner_headers"]
         )
     assert response.status_code == 200
     assert "deactivated" in response.json()["message"]
@@ -325,10 +363,11 @@ async def test_delete_procedure_as_root_success(client):
     data = await setup_org_with_owner(client, root_headers)
     proc = await api_create_procedure(client, data["owner_headers"], data["org"]["id"])
 
-    with patch.object(procedures_route, "search_procedure_by_id", new=search_procedure_as_dict):
+    with patch.object(
+        procedures_route, "search_procedure_by_id", new=search_procedure_as_dict
+    ):
         response = await client.delete(
-            f"/v1/procedures/{proc['id']}",
-            headers=root_headers
+            f"/v1/procedures/{proc['id']}", headers=root_headers
         )
     assert response.status_code == 200
 
@@ -355,11 +394,14 @@ async def test_delete_procedure_wrong_org_returns_403(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     data_a = await setup_org_with_owner(client, root_headers)
     data_b = await setup_org_with_owner(client, root_headers)
-    proc_b = await api_create_procedure(client, data_b["owner_headers"], data_b["org"]["id"])
+    proc_b = await api_create_procedure(
+        client, data_b["owner_headers"], data_b["org"]["id"]
+    )
 
-    with patch.object(procedures_route, "search_procedure_by_id", new=search_procedure_as_dict):
+    with patch.object(
+        procedures_route, "search_procedure_by_id", new=search_procedure_as_dict
+    ):
         response = await client.delete(
-            f"/v1/procedures/{proc_b['id']}",
-            headers=data_a["owner_headers"]
+            f"/v1/procedures/{proc_b['id']}", headers=data_a["owner_headers"]
         )
     assert response.status_code == 403

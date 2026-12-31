@@ -34,41 +34,43 @@ def generate_pdf_report(report_data: dict) -> BytesIO:
 
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle(
-        'CustomTitle',
-        parent=styles['Heading1'],
+        "CustomTitle",
+        parent=styles["Heading1"],
         fontSize=16,
-        textColor=colors.HexColor('#1f4788'),
+        textColor=colors.HexColor("#1f4788"),
         spaceAfter=12,
-        alignment=1  # Center
+        alignment=1,  # Center
     )
 
     # Title
     elements.append(Paragraph(metadata["report_title"], title_style))
-    elements.append(Spacer(1, 0.2*inch))
+    elements.append(Spacer(1, 0.2 * inch))
 
     # Metadata section
     metadata_lines = [
         f"<b>Generated:</b> {metadata['generated_at'].strftime('%Y-%m-%d %H:%M:%S')}",
         f"<b>Organization ID:</b> {metadata['organization_id'] or 'Global'}",
-        f"<b>Period:</b> {metadata['period']['start_date'].strftime('%Y-%m-%d')} to {metadata['period']['end_date'].strftime('%Y-%m-%d')}"
+        f"<b>Period:</b> {metadata['period']['start_date'].strftime('%Y-%m-%d')} to {metadata['period']['end_date'].strftime('%Y-%m-%d')}",
     ]
 
     # Add applied filters to metadata
-    if metadata.get('filters_applied'):
-        filters_applied = metadata['filters_applied']
+    if metadata.get("filters_applied"):
+        filters_applied = metadata["filters_applied"]
         for key, value in filters_applied.items():
             if value is not None:
-                filter_name = key.replace('_', ' ').title()
+                filter_name = key.replace("_", " ").title()
                 metadata_lines.append(f"<b>{filter_name}:</b> {value}")
 
     metadata_text = "<br/>".join(metadata_lines)
-    elements.append(Paragraph(metadata_text, styles['Normal']))
-    elements.append(Spacer(1, 0.3*inch))
+    elements.append(Paragraph(metadata_text, styles["Normal"]))
+    elements.append(Spacer(1, 0.3 * inch))
 
     # Summary section
-    elements.append(Paragraph("<b>Summary</b>", styles['Heading2']))
-    summary_text = "<br/>".join([f"<b>{k.replace('_', ' ').title()}:</b> {v}" for k, v in summary.items()])
-    elements.append(Paragraph(summary_text, styles['Normal']))
+    elements.append(Paragraph("<b>Summary</b>", styles["Heading2"]))
+    summary_text = "<br/>".join(
+        [f"<b>{k.replace('_', ' ').title()}:</b> {v}" for k, v in summary.items()]
+    )
+    elements.append(Paragraph(summary_text, styles["Normal"]))
 
     doc.build(elements)
     pdf_buffer.seek(0)
@@ -93,16 +95,20 @@ def generate_csv_report(report_data: dict) -> StringIO:
 
     # Write metadata
     csv_buffer.write(f"Report: {metadata['report_title']}\n")
-    csv_buffer.write(f"Generated: {metadata['generated_at'].strftime('%Y-%m-%d %H:%M:%S')}\n")
+    csv_buffer.write(
+        f"Generated: {metadata['generated_at'].strftime('%Y-%m-%d %H:%M:%S')}\n"
+    )
     csv_buffer.write(f"Organization ID: {metadata['organization_id'] or 'Global'}\n")
-    csv_buffer.write(f"Period: {metadata['period']['start_date'].strftime('%Y-%m-%d')} to {metadata['period']['end_date'].strftime('%Y-%m-%d')}\n")
+    csv_buffer.write(
+        f"Period: {metadata['period']['start_date'].strftime('%Y-%m-%d')} to {metadata['period']['end_date'].strftime('%Y-%m-%d')}\n"
+    )
 
     # Write applied filters
-    if metadata.get('filters_applied'):
-        filters_applied = metadata['filters_applied']
+    if metadata.get("filters_applied"):
+        filters_applied = metadata["filters_applied"]
         for key, value in filters_applied.items():
             if value is not None:
-                filter_name = key.replace('_', ' ').title()
+                filter_name = key.replace("_", " ").title()
                 csv_buffer.write(f"{filter_name}: {value}\n")
 
     csv_buffer.write("\n")

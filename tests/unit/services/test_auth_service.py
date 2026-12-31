@@ -22,6 +22,7 @@ from app.api.v1.services.auth_service import (
 # create_jwt_token
 # ==========================================
 
+
 def test_create_jwt_token_returns_string():
     token = create_jwt_token(user_id=1)
     assert isinstance(token, str)
@@ -44,6 +45,7 @@ def test_create_jwt_token_different_users_produce_different_tokens():
 # decode_token
 # ==========================================
 
+
 def test_decode_token_returns_correct_user_id():
     token = create_jwt_token(user_id=99)
     assert decode_token(token) == 99
@@ -56,7 +58,7 @@ def test_decode_token_invalid_token_raises_value_error():
 
 def test_decode_token_expired_raises_value_error():
     # Generate token that expired instantly using ignore_exp=False
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
     import jwt
 
@@ -64,7 +66,7 @@ def test_decode_token_expired_raises_value_error():
 
     payload = {
         "sub": "1",
-        "exp": datetime.now(timezone.utc) - timedelta(minutes=1)  # already expired
+        "exp": datetime.now(UTC) - timedelta(minutes=1),  # already expired
     }
     expired_token = jwt.encode(payload, settings.JWT_SECRET, settings.ALGORITHM)
 
@@ -73,16 +75,13 @@ def test_decode_token_expired_raises_value_error():
 
 
 def test_decode_token_ignore_exp_accepts_expired():
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
     import jwt
 
     from app.config import settings
 
-    payload = {
-        "sub": "7",
-        "exp": datetime.now(timezone.utc) - timedelta(minutes=1)
-    }
+    payload = {"sub": "7", "exp": datetime.now(UTC) - timedelta(minutes=1)}
     expired_token = jwt.encode(payload, settings.JWT_SECRET, settings.ALGORITHM)
 
     user_id = decode_token(expired_token, ignore_exp=True)
@@ -90,13 +89,13 @@ def test_decode_token_ignore_exp_accepts_expired():
 
 
 def test_decode_token_missing_sub_raises_value_error():
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
     import jwt
 
     from app.config import settings
 
-    payload = {"exp": datetime.now(timezone.utc) + timedelta(minutes=30)}
+    payload = {"exp": datetime.now(UTC) + timedelta(minutes=30)}
     token = jwt.encode(payload, settings.JWT_SECRET, settings.ALGORITHM)
 
     with pytest.raises(ValueError, match="Invalid Token"):
@@ -106,6 +105,7 @@ def test_decode_token_missing_sub_raises_value_error():
 # ==========================================
 # verify_user_token
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_verify_user_token_valid_bearer():
@@ -150,6 +150,7 @@ async def test_verify_user_token_invalid_token_raises_401():
 # ==========================================
 # get_current_user_optional
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_get_current_user_optional_no_header_returns_none():
@@ -198,8 +199,10 @@ async def test_authenticate_user_correct_credentials_returns_id():
     hashed = hash_password("correct_password")
     fake_user = {"id": 10, "email": "test@example.com", "password_hash": hashed}
 
-    with patch("app.api.v1.services.auth_service.search_user_by_email",
-               new=AsyncMock(return_value=fake_user)):
+    with patch(
+        "app.api.v1.services.auth_service.search_user_by_email",
+        new=AsyncMock(return_value=fake_user),
+    ):
         result = await authenticate_user("test@example.com", "correct_password")
     assert result == 10
 
@@ -211,15 +214,21 @@ async def test_authenticate_user_wrong_password_returns_none():
     hashed = hash_password("correct_password")
     fake_user = {"id": 10, "email": "test@example.com", "password_hash": hashed}
 
-    with patch("app.api.v1.services.auth_service.search_user_by_email",
-               new=AsyncMock(return_value=fake_user)):
+    with patch(
+        "app.api.v1.services.auth_service.search_user_by_email",
+        new=AsyncMock(return_value=fake_user),
+    ):
         result = await authenticate_user("test@example.com", "wrong_password")
     assert result is None
 
 
 @pytest.mark.asyncio
 async def test_authenticate_user_email_not_found_raises_value_error():
-    with patch("app.api.v1.services.auth_service.search_user_by_email",
-               new=AsyncMock(return_value=None)):
-        with pytest.raises(ValueError, match="Email not found"):
-            await authenticate_user("ghost@example.com", "any_password")
+    with (
+        patch(
+            "app.api.v1.services.auth_service.search_user_by_email",
+            new=AsyncMock(return_value=None),
+        ),
+        pytest.raises(ValueError, match="Email not found"),
+    ):
+        await authenticate_user("ghost@example.com", "any_password")

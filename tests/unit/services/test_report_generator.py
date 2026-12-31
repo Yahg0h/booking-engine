@@ -1,30 +1,43 @@
 """Unit tests for PDF and CSV report generation."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from io import BytesIO, StringIO
 
 import pandas as pd
 
-from app.api.v1.services.report_generator import generate_csv_report, generate_pdf_report
+from app.api.v1.services.report_generator import (
+    generate_csv_report,
+    generate_pdf_report,
+)
 
 
 def _report_data() -> dict:
     return {
         "metadata": {
             "report_title": "Appointments Report",
-            "generated_at": datetime(2025, 2, 1, 12, 30, tzinfo=timezone.utc),
+            "generated_at": datetime(2025, 2, 1, 12, 30, tzinfo=UTC),
             "organization_id": 23,
             "period": {
-                "start_date": datetime(2025, 1, 1, tzinfo=timezone.utc),
-                "end_date": datetime(2025, 2, 1, tzinfo=timezone.utc),
+                "start_date": datetime(2025, 1, 1, tzinfo=UTC),
+                "end_date": datetime(2025, 2, 1, tzinfo=UTC),
             },
             "filters_applied": {"professional_id": 7, "customer_id": None},
         },
         "summary": {"total_appointments": 2, "total_revenue": 175.5},
-        "data": pd.DataFrame([
-            {"appointment_id": 1, "customer_email": "one@example.com", "procedure_price": 100.0},
-            {"appointment_id": 2, "customer_email": "two@example.com", "procedure_price": 75.5},
-        ]),
+        "data": pd.DataFrame(
+            [
+                {
+                    "appointment_id": 1,
+                    "customer_email": "one@example.com",
+                    "procedure_price": 100.0,
+                },
+                {
+                    "appointment_id": 2,
+                    "customer_email": "two@example.com",
+                    "procedure_price": 75.5,
+                },
+            ]
+        ),
     }
 
 

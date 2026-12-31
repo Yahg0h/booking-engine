@@ -1,9 +1,9 @@
 """Unit tests for cache serialization and the cached decorator."""
 
 import json
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import pandas as pd
 import pytest
@@ -16,7 +16,7 @@ from app.api.v1.services import cache_service
     ("value", "expected"),
     [
         (date(2025, 1, 2), "2025-01-02"),
-        (datetime(2025, 1, 2, 3, 4, tzinfo=timezone.utc), "2025-01-02T03:04:00+00:00"),
+        (datetime(2025, 1, 2, 3, 4, tzinfo=UTC), "2025-01-02T03:04:00+00:00"),
         (pd.Timestamp("2025-01-02T03:04:00Z"), "2025-01-02T03:04:00+00:00"),
         (Decimal("12.50"), 12.5),
         (pd.DataFrame([{"id": 1, "name": "A"}]), [{"id": 1, "name": "A"}]),
@@ -59,7 +59,7 @@ def test_set_cached_serializes_dates_decimal_and_dataframe(monkeypatch):
     redis_client = Mock()
     monkeypatch.setattr(cache_service, "redis_client", redis_client)
     value = {
-        "created_at": datetime(2025, 1, 2, tzinfo=timezone.utc),
+        "created_at": datetime(2025, 1, 2, tzinfo=UTC),
         "price": Decimal("19.95"),
         "rows": pd.DataFrame([{"id": 5}]),
     }
@@ -78,22 +78,26 @@ def test_set_cached_serializes_dates_decimal_and_dataframe(monkeypatch):
 
 
 def _request() -> Request:
-    return Request({
-        "type": "http",
-        "http_version": "1.1",
-        "method": "GET",
-        "scheme": "http",
-        "path": "/test",
-        "raw_path": b"/test",
-        "query_string": b"",
-        "headers": [],
-        "client": ("127.0.0.1", 8000),
-        "server": ("test", 80),
-    })
+    return Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/test",
+            "raw_path": b"/test",
+            "query_string": b"",
+            "headers": [],
+            "client": ("127.0.0.1", 8000),
+            "server": ("test", 80),
+        }
+    )
 
 
 @pytest.mark.asyncio
-async def test_cached_decorator_omits_request_but_keeps_user_id_in_cache_key(monkeypatch):
+async def test_cached_decorator_omits_request_but_keeps_user_id_in_cache_key(
+    monkeypatch,
+):
     get_cached = Mock(return_value=None)
     set_cached = Mock()
     monkeypatch.setattr(cache_service, "get_cached", get_cached)

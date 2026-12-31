@@ -6,7 +6,7 @@ Integration tests for appointment creation concurrency:
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -37,11 +37,9 @@ async def test_create_appointment_blocked_when_slot_has_active_waitlist_offer(cl
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=9)
-    )
+    target_start = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=9)
 
     # Seed another customer with an active OFFERED waitlist entry for this slot
     async with db_module.engine.begin() as conn:
@@ -52,11 +50,17 @@ async def test_create_appointment_blocked_when_slot_has_active_waitlist_offer(cl
                 VALUES (:org_id, :name, :email, '+5511977776666', TRUE)
                 """
             ),
-            {"org_id": setup["org_id"], "name": unique_name("WaitlistHolder"), "email": unique_email()},
+            {
+                "org_id": setup["org_id"],
+                "name": unique_name("WaitlistHolder"),
+                "email": unique_email(),
+            },
         )
         wl_cust_id = (
             await conn.execute(
-                text("SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+                text(
+                    "SELECT id FROM customers WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+                ),
                 {"org_id": setup["org_id"]},
             )
         ).scalar()
@@ -78,13 +82,20 @@ async def test_create_appointment_blocked_when_slot_has_active_waitlist_offer(cl
                 "start_at": target_start,
                 "cust_id": wl_cust_id,
                 "joined": target_start - timedelta(days=1),
-                "expires": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=15),
+                "expires": datetime.now(UTC).replace(tzinfo=None)
+                + timedelta(minutes=15),
             },
         )
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         resp = await client.post(
             "/v1/appointments",
@@ -128,11 +139,9 @@ async def test_concurrent_create_appointment_race_one_201_one_409(client):
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    target_start = (
-        datetime.now(timezone.utc)
-        .replace(hour=15, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=10)
-    )
+    target_start = datetime.now(UTC).replace(
+        hour=15, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=10)
 
     payload = {
         "organization_id": setup["org_id"],
@@ -144,20 +153,29 @@ async def test_concurrent_create_appointment_race_one_201_one_409(client):
     }
 
     with (
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         resp_1, resp_2 = await asyncio.gather(
-            client.post("/v1/appointments", json=payload, headers=setup["owner_headers"]),
-            client.post("/v1/appointments", json=payload, headers=setup["owner_headers"]),
+            client.post(
+                "/v1/appointments", json=payload, headers=setup["owner_headers"]
+            ),
+            client.post(
+                "/v1/appointments", json=payload, headers=setup["owner_headers"]
+            ),
         )
 
     statuses = sorted([resp_1.status_code, resp_2.status_code])
     expected_statuses = [201, 409]
-    assert statuses == expected_statuses, f"Unexpected statuses: {statuses} ({resp_1.text} | {resp_2.text})"
-
-
-
+    assert statuses == expected_statuses, (
+        f"Unexpected statuses: {statuses} ({resp_1.text} | {resp_2.text})"
+    )
 
     async with db_module.engine.connect() as conn:
         scheduled_count = (

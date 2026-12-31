@@ -14,7 +14,14 @@ from app.database import engine
 
 # DATABASE OPERATIONS
 # PROCEDURES SERVICES
-async def create_procedure(organization_id: int, name: str, description: str | None, duration_minutes: int, price: Decimal, is_active: bool) -> int | None:
+async def create_procedure(
+    organization_id: int,
+    name: str,
+    description: str | None,
+    duration_minutes: int,
+    price: Decimal,
+    is_active: bool,
+) -> int | None:
     """
     Creates a new procedure for an organization.
 
@@ -34,21 +41,33 @@ async def create_procedure(organization_id: int, name: str, description: str | N
         INSERT INTO procedures (organization_id, name, description, duration_minutes, price, is_active)
         VALUES (:organization_id, :name, :description, :duration_minutes, :price, :is_active)
         """
-        await conn.execute(text(create_query), {"organization_id": organization_id, "name": name, "description": description,
-                                               "duration_minutes": duration_minutes, "price": price, "is_active": is_active})
+        await conn.execute(
+            text(create_query),
+            {
+                "organization_id": organization_id,
+                "name": name,
+                "description": description,
+                "duration_minutes": duration_minutes,
+                "price": price,
+                "is_active": is_active,
+            },
+        )
 
         select_query = """
         SELECT id FROM procedures
         WHERE organization_id = :organization_id AND name = :name
         ORDER BY id DESC LIMIT 1
         """
-        query = await conn.execute(text(select_query), {"organization_id": organization_id, "name": name})
+        query = await conn.execute(
+            text(select_query), {"organization_id": organization_id, "name": name}
+        )
         recent_procedure = query.scalar()
 
     if recent_procedure is not None:
         invalidate_availability_cache()
 
     return recent_procedure
+
 
 async def search_procedure_by_id(id: int) -> dict | None:
     """
@@ -61,12 +80,17 @@ async def search_procedure_by_id(id: int) -> dict | None:
         dict | None: The procedure record as a dictionary, or None if it does not exist
     """
     async with engine.connect() as conn:
-        query = await conn.execute(text("SELECT * FROM procedures WHERE id = :id"), {"id": id})
+        query = await conn.execute(
+            text("SELECT * FROM procedures WHERE id = :id"), {"id": id}
+        )
         procedure = query.mappings().one_or_none()
 
     return procedure
 
-async def list_procedures_by_org(organization_id: int, is_active: bool = True) -> list[dict] | None:
+
+async def list_procedures_by_org(
+    organization_id: int, is_active: bool = True
+) -> list[dict] | None:
     """
     Lists procedures belonging to an organization.
 
@@ -78,15 +102,27 @@ async def list_procedures_by_org(organization_id: int, is_active: bool = True) -
         list[dict] | None: The matching procedure records, or None if no records are found
     """
     async with engine.connect() as conn:
-        query = await conn.execute(text("SELECT * FROM procedures WHERE organization_id = :organization_id AND is_active = :is_active"),
-                                   {"organization_id": organization_id, "is_active": is_active})
+        query = await conn.execute(
+            text(
+                "SELECT * FROM procedures WHERE organization_id = :organization_id AND is_active = :is_active"
+            ),
+            {"organization_id": organization_id, "is_active": is_active},
+        )
         results = query.mappings().all()
 
         registered_procedures = [dict(proc_row) for proc_row in results]
 
     return registered_procedures
 
-async def update_procedure(id: int, name: str | None, description: str | None, duration_minutes: str | None, price: Decimal | None, is_active: bool | None) -> dict | None:
+
+async def update_procedure(
+    id: int,
+    name: str | None,
+    description: str | None,
+    duration_minutes: str | None,
+    price: Decimal | None,
+    is_active: bool | None,
+) -> dict | None:
     """
     Updates selected fields on an existing procedure.
 
@@ -133,13 +169,16 @@ async def update_procedure(id: int, name: str | None, description: str | None, d
 
         await conn.execute(text(query), params)
 
-        retrieve_query = await conn.execute(text("SELECT * FROM procedures WHERE id = :id"), {"id": id})
+        retrieve_query = await conn.execute(
+            text("SELECT * FROM procedures WHERE id = :id"), {"id": id}
+        )
         updated_proc = retrieve_query.mappings().one_or_none()
 
     if updated_proc is not None:
         invalidate_availability_cache()
 
     return updated_proc
+
 
 async def change_procedure_is_active(id: int, is_active: bool) -> bool:
     """
@@ -153,14 +192,20 @@ async def change_procedure_is_active(id: int, is_active: bool) -> bool:
         bool: True when the update succeeds
     """
     async with engine.begin() as conn:
-        await conn.execute(text("UPDATE procedures SET is_active = :is_active WHERE id = :id"), {"is_active": is_active, "id": id})
+        await conn.execute(
+            text("UPDATE procedures SET is_active = :is_active WHERE id = :id"),
+            {"is_active": is_active, "id": id},
+        )
 
     invalidate_availability_cache()
 
     return True
 
+
 # PROFESSIONAL-PROCEDURES RELATIONS SERVICES
-async def create_professional_procedure(organization_id: int, professional_id: int, procedure_id: int, is_active: int) -> bool | None:
+async def create_professional_procedure(
+    organization_id: int, professional_id: int, procedure_id: int, is_active: int
+) -> bool | None:
     """
     Creates the relationship between a professional and a procedure.
 
@@ -178,16 +223,27 @@ async def create_professional_procedure(organization_id: int, professional_id: i
     VALUES (:organization_id, :professional_id, :procedure_id, :is_active)
     """
     async with engine.begin() as conn:
-        await conn.execute(text(create_query), {"organization_id": organization_id,
-                                                "professional_id": professional_id,
-                                                "procedure_id": procedure_id,
-                                                "is_active": is_active})
+        await conn.execute(
+            text(create_query),
+            {
+                "organization_id": organization_id,
+                "professional_id": professional_id,
+                "procedure_id": procedure_id,
+                "is_active": is_active,
+            },
+        )
 
     invalidate_availability_cache()
 
     return True
 
-async def search_professional_procedure_unique(organization_id: int, professional_id: int, procedure_id: int, is_active: bool | None) -> dict | None:
+
+async def search_professional_procedure_unique(
+    organization_id: int,
+    professional_id: int,
+    procedure_id: int,
+    is_active: bool | None,
+) -> dict | None:
     """
     Fetches a specific professional-procedure linkage by its unique identifiers.
 
@@ -207,13 +263,26 @@ async def search_professional_procedure_unique(organization_id: int, professiona
         AND professional_id = :professional_id
         AND procedure_id = :procedure_id AND is_active = :is_active
         """
-        query = await conn.execute(text(search_query), {"organization_id": organization_id, "professional_id": professional_id,
-                                                        "procedure_id": procedure_id, "is_active": is_active})
+        query = await conn.execute(
+            text(search_query),
+            {
+                "organization_id": organization_id,
+                "professional_id": professional_id,
+                "procedure_id": procedure_id,
+                "is_active": is_active,
+            },
+        )
         results = query.mappings().one_or_none()
 
     return results
 
-async def list_professional_procedures(organization_id: int, professional_id: int | None, procedure_id: int | None, is_active: bool = True) -> list[dict] | None:
+
+async def list_professional_procedures(
+    organization_id: int,
+    professional_id: int | None,
+    procedure_id: int | None,
+    is_active: bool = True,
+) -> list[dict] | None:
     """
     Lists professional-procedure relationships for the given filters.
 
@@ -235,15 +304,25 @@ async def list_professional_procedures(organization_id: int, professional_id: in
                 AND procedure_id = :procedure_id
                 AND is_active = :is_active
         """
-        professional_procedures = await conn.execute(text(search_query), {"organization_id": organization_id, "professional_id": professional_id,
-                                                                          "procedure_id": procedure_id, "is_active": is_active})
+        professional_procedures = await conn.execute(
+            text(search_query),
+            {
+                "organization_id": organization_id,
+                "professional_id": professional_id,
+                "procedure_id": procedure_id,
+                "is_active": is_active,
+            },
+        )
         results = professional_procedures.mappings().all()
 
         registered_pp = [dict(pp_dict) for pp_dict in results]
 
         return registered_pp
 
-async def change_pp_is_active(organization_id: int, professional_id: int, procedure_id: int, is_active: bool) -> bool:
+
+async def change_pp_is_active(
+    organization_id: int, professional_id: int, procedure_id: int, is_active: bool
+) -> bool:
     """
     Updates the active status of a professional-procedure relationship.
 
@@ -261,11 +340,20 @@ async def change_pp_is_active(organization_id: int, professional_id: int, proced
         UPDATE professional_procedures SET is_active = :is_active
         WHERE organization_id = :organization_id AND professional_id = :professional_id AND procedure_id = :procedure_id
         """
-        await conn.execute(text(update_query), {"is_active": is_active, "organization_id": organization_id, "professional_id": professional_id, "procedure_id": procedure_id})
+        await conn.execute(
+            text(update_query),
+            {
+                "is_active": is_active,
+                "organization_id": organization_id,
+                "professional_id": professional_id,
+                "procedure_id": procedure_id,
+            },
+        )
 
     invalidate_availability_cache()
 
     return True
+
 
 # Access verification function
 async def check_procedure_access(user_id: int, organization_id: int) -> bool:

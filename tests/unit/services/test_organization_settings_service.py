@@ -27,6 +27,7 @@ def make_async_connection(result=None):
 # create_organization_settings
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_organization_settings_uses_defaults():
     """
@@ -37,7 +38,9 @@ async def test_create_organization_settings_uses_defaults():
     """
     mock_connection = make_async_connection()
 
-    with patch("app.api.v1.services.organization_settings_service.engine") as mock_engine:
+    with patch(
+        "app.api.v1.services.organization_settings_service.engine"
+    ) as mock_engine:
         mock_engine.begin.return_value = mock_connection
 
         result = await create_organization_settings(org_id=7)
@@ -56,6 +59,7 @@ async def test_create_organization_settings_uses_defaults():
 # get_organization_settings
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_organization_settings_decodes_json_weekdays():
     """
@@ -72,7 +76,9 @@ async def test_get_organization_settings_decodes_json_weekdays():
     }
     mock_connection = make_async_connection(mock_result)
 
-    with patch("app.api.v1.services.organization_settings_service.engine") as mock_engine:
+    with patch(
+        "app.api.v1.services.organization_settings_service.engine"
+    ) as mock_engine:
         mock_engine.connect.return_value = mock_connection
 
         result = await get_organization_settings(org_id=7)
@@ -96,7 +102,9 @@ async def test_get_organization_settings_returns_none_when_missing():
     mock_result.mappings.return_value.one_or_none.return_value = None
     mock_connection = make_async_connection(mock_result)
 
-    with patch("app.api.v1.services.organization_settings_service.engine") as mock_engine:
+    with patch(
+        "app.api.v1.services.organization_settings_service.engine"
+    ) as mock_engine:
         mock_engine.connect.return_value = mock_connection
 
         result = await get_organization_settings(org_id=999)
@@ -108,6 +116,7 @@ async def test_get_organization_settings_returns_none_when_missing():
 # update_organization_settings
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_update_organization_settings_without_fields_returns_none():
     """
@@ -118,7 +127,9 @@ async def test_update_organization_settings_without_fields_returns_none():
     """
     mock_connection = make_async_connection()
 
-    with patch("app.api.v1.services.organization_settings_service.engine") as mock_engine:
+    with patch(
+        "app.api.v1.services.organization_settings_service.engine"
+    ) as mock_engine:
         mock_engine.begin.return_value = mock_connection
 
         result = await update_organization_settings(
@@ -148,7 +159,9 @@ async def test_update_organization_settings_updates_selected_fields():
     mock_result.mappings.return_value.one_or_none.return_value = fake_settings
     mock_connection = make_async_connection(mock_result)
 
-    with patch("app.api.v1.services.organization_settings_service.engine") as mock_engine:
+    with patch(
+        "app.api.v1.services.organization_settings_service.engine"
+    ) as mock_engine:
         mock_engine.begin.return_value = mock_connection
 
         result = await update_organization_settings(
@@ -184,7 +197,9 @@ async def test_update_organization_settings_includes_waitlist_fields():
     }
     mock_connection = make_async_connection(mock_result)
 
-    with patch("app.api.v1.services.organization_settings_service.engine") as mock_engine:
+    with patch(
+        "app.api.v1.services.organization_settings_service.engine"
+    ) as mock_engine:
         mock_engine.begin.return_value = mock_connection
 
         await update_organization_settings(

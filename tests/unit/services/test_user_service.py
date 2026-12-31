@@ -21,6 +21,7 @@ from app.api.v1.services.user_service import (
 # HELPERS
 # ==========================================
 
+
 def make_fake_user(overrides: dict = {}) -> dict:
     base = {
         "id": 1,
@@ -38,6 +39,7 @@ def make_fake_user(overrides: dict = {}) -> dict:
 # list_users_filtered
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_list_users_filtered_staff_raises_value_error():
     """STAFF role must always raise ValueError — no filter bypasses it."""
@@ -50,10 +52,7 @@ async def test_list_users_filtered_staff_raises_value_error():
 
         with pytest.raises(ValueError, match="Staff members"):
             await list_users_filtered(
-                organization_id=1,
-                role=None,
-                is_active=None,
-                user_role="STAFF"
+                organization_id=1, role=None, is_active=None, user_role="STAFF"
             )
 
 
@@ -74,10 +73,7 @@ async def test_list_users_filtered_owner_adds_org_filter():
         mock_engine.connect.return_value = mock_conn
 
         result = await list_users_filtered(
-            organization_id=5,
-            role=None,
-            is_active=None,
-            user_role="OWNER"
+            organization_id=5, role=None, is_active=None, user_role="OWNER"
         )
 
     # Verify organization_id was passed as param
@@ -108,8 +104,8 @@ async def test_list_users_filtered_is_active_false_is_not_ignored():
         await list_users_filtered(
             organization_id=1,
             role=None,
-            is_active=False,   # <-- the critical case
-            user_role="ROOT"
+            is_active=False,  # <-- the critical case
+            user_role="ROOT",
         )
 
     call_kwargs = mock_conn.execute.call_args
@@ -121,6 +117,7 @@ async def test_list_users_filtered_is_active_false_is_not_ignored():
 # update_own_profile
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_update_own_profile_wrong_password_raises_value_error():
     from app.api.v1.services.password_service import hash_password
@@ -128,16 +125,20 @@ async def test_update_own_profile_wrong_password_raises_value_error():
     hashed = hash_password("correct_password")
     fake_user = make_fake_user({"password_hash": hashed})
 
-    with patch("app.api.v1.services.user_service.search_user_by_id",
-               new=AsyncMock(return_value=fake_user)):
-        with pytest.raises(ValueError, match="Current password is incorrect"):
-            await update_own_profile(
-                user_id=1,
-                name="New Name",
-                email=None,
-                password=None,
-                current_password="wrong_password"
-            )
+    with (
+        patch(
+            "app.api.v1.services.user_service.search_user_by_id",
+            new=AsyncMock(return_value=fake_user),
+        ),
+        pytest.raises(ValueError, match="Current password is incorrect"),
+    ):
+        await update_own_profile(
+            user_id=1,
+            name="New Name",
+            email=None,
+            password=None,
+            current_password="wrong_password",
+        )
 
 
 @pytest.mark.asyncio
@@ -147,14 +148,16 @@ async def test_update_own_profile_no_fields_returns_none():
     hashed = hash_password("correct_password")
     fake_user = make_fake_user({"password_hash": hashed})
 
-    with patch("app.api.v1.services.user_service.search_user_by_id",
-               new=AsyncMock(return_value=fake_user)):
+    with patch(
+        "app.api.v1.services.user_service.search_user_by_id",
+        new=AsyncMock(return_value=fake_user),
+    ):
         result = await update_own_profile(
             user_id=1,
             name=None,
             email=None,
             password=None,
-            current_password="correct_password"
+            current_password="correct_password",
         )
     assert result is None
 
@@ -171,18 +174,22 @@ async def test_update_own_profile_valid_update_returns_user():
     mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
     mock_conn.__aexit__ = AsyncMock(return_value=False)
 
-    with patch("app.api.v1.services.user_service.search_user_by_id",
-               new=AsyncMock(side_effect=[fake_user, updated_user])):
-        with patch("app.api.v1.services.user_service.engine") as mock_engine:
-            mock_engine.begin.return_value = mock_conn
+    with (
+        patch(
+            "app.api.v1.services.user_service.search_user_by_id",
+            new=AsyncMock(side_effect=[fake_user, updated_user]),
+        ),
+        patch("app.api.v1.services.user_service.engine") as mock_engine,
+    ):
+        mock_engine.begin.return_value = mock_conn
 
-            result = await update_own_profile(
-                user_id=1,
-                name="Updated Name",
-                email=None,
-                password=None,
-                current_password="correct_password"
-            )
+        result = await update_own_profile(
+            user_id=1,
+            name="Updated Name",
+            email=None,
+            password=None,
+            current_password="correct_password",
+        )
 
     assert result["name"] == "Updated Name"
 
@@ -190,6 +197,7 @@ async def test_update_own_profile_valid_update_returns_user():
 # ==========================================
 # update_user_admin
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_update_user_admin_no_fields_returns_none():
@@ -201,12 +209,7 @@ async def test_update_user_admin_no_fields_returns_none():
         mock_engine.begin.return_value = mock_conn
 
         result = await update_user_admin(
-            user_id=1,
-            name=None,
-            email=None,
-            password=None,
-            role=None,
-            is_active=None
+            user_id=1, name=None, email=None, password=None, role=None, is_active=None
         )
     assert result is None
 
@@ -224,19 +227,23 @@ async def test_update_user_admin_is_active_false_is_included():
     mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
     mock_conn.__aexit__ = AsyncMock(return_value=False)
 
-    with patch("app.api.v1.services.user_service.search_user_by_id",
-               new=AsyncMock(return_value=fake_user)):
-        with patch("app.api.v1.services.user_service.engine") as mock_engine:
-            mock_engine.begin.return_value = mock_conn
+    with (
+        patch(
+            "app.api.v1.services.user_service.search_user_by_id",
+            new=AsyncMock(return_value=fake_user),
+        ),
+        patch("app.api.v1.services.user_service.engine") as mock_engine,
+    ):
+        mock_engine.begin.return_value = mock_conn
 
-            result = await update_user_admin(
-                user_id=1,
-                name=None,
-                email=None,
-                password=None,
-                role=None,
-                is_active=False  # <-- must be included, not skipped
-            )
+        result = await update_user_admin(
+            user_id=1,
+            name=None,
+            email=None,
+            password=None,
+            role=None,
+            is_active=False,  # <-- must be included, not skipped
+        )
 
     # Execute must have been called (UPDATE ran)
     mock_conn.execute.assert_called()
@@ -245,6 +252,7 @@ async def test_update_user_admin_is_active_false_is_included():
 # ==========================================
 # check_user_role
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_check_user_role_correct_role_returns_true():
@@ -300,6 +308,7 @@ async def test_check_user_role_user_not_found_returns_false():
 # ==========================================
 # change_user_is_active
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_change_user_is_active_returns_true():

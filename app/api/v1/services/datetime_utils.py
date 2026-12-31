@@ -3,7 +3,7 @@ UTC normalization and second-precision datetime utilities used at API boundaries
 and lock key generation.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 def normalize_start_at(value: datetime) -> datetime:
@@ -19,6 +19,6 @@ def normalize_start_at(value: datetime) -> datetime:
     if value.tzinfo is None:
         utc_dt = value
     else:
-        utc_dt = value.astimezone(timezone.utc).replace(tzinfo=None)
+        utc_dt = value.astimezone(UTC).replace(tzinfo=None)
 
     return utc_dt.replace(microsecond=0)

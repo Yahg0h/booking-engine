@@ -5,7 +5,7 @@ Integration tests for database constraints and transactional outbox schema:
 - outbox_events table structure & sweeper index usage (EXPLAIN)
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -103,12 +103,9 @@ async def test_active_slot_generated_column_and_unique_constraint(client):
     - Multiple CANCELLED and NO_SHOW rows in the same slot are allowed, and a new SCHEDULED can reuse it.
     """
     seeded = await _seed_schema_fixtures(client)
-    slot_start = (
-        datetime.now(timezone.utc).replace(
-            hour=10, minute=0, second=0, microsecond=0, tzinfo=None
-        )
-        + timedelta(days=7)
-    )
+    slot_start = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=7)
     slot_end = slot_start + timedelta(minutes=30)
 
     insert_sql = text(
@@ -203,12 +200,9 @@ async def test_rescheduled_from_id_foreign_key_constraint(client):
     - rescheduled_from_id rejects non-existent appointment IDs (FK error 1452).
     """
     seeded = await _seed_schema_fixtures(client)
-    slot_start = (
-        datetime.now(timezone.utc).replace(
-            hour=11, minute=0, second=0, microsecond=0, tzinfo=None
-        )
-        + timedelta(days=8)
-    )
+    slot_start = datetime.now(UTC).replace(
+        hour=11, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=8)
     slot_end = slot_start + timedelta(minutes=30)
 
     # 1. Insert with rescheduled_from_id = NULL succeeds
@@ -235,9 +229,7 @@ async def test_rescheduled_from_id_foreign_key_constraint(client):
                 "end_at": slot_end,
             },
         )
-        valid_parent_id = (
-            await conn.execute(text("SELECT LAST_INSERT_ID()"))
-        ).scalar()
+        valid_parent_id = (await conn.execute(text("SELECT LAST_INSERT_ID()"))).scalar()
 
     # 2. Insert with non-existent rescheduled_from_id fails with FK violation (1452)
     with pytest.raises(IntegrityError) as exc_info:
@@ -334,11 +326,15 @@ async def test_outbox_events_table_and_sweeper_indexes(client):
 
             # Verify defaults on the first PENDING row
             pending_row = (
-                await conn.execute(
-                    text("SELECT * FROM outbox_events WHERE id = :id"),
-                    {"id": inserted_ids[0]},
+                (
+                    await conn.execute(
+                        text("SELECT * FROM outbox_events WHERE id = :id"),
+                        {"id": inserted_ids[0]},
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
 
             assert pending_row["status"] == "PENDING"
             assert pending_row["retry_count"] == 0
@@ -353,34 +349,44 @@ async def test_outbox_events_table_and_sweeper_indexes(client):
 
             # Verify EXPLAIN uses exact index for PENDING sweeper query
             explain_pending = (
-                await conn.execute(
-                    text(
-                        """
+                (
+                    await conn.execute(
+                        text(
+                            """
                         EXPLAIN SELECT id FROM outbox_events
                         WHERE status = 'PENDING'
                           AND next_attempt_at <= NOW() - INTERVAL 25 SECOND
                         """
+                        )
                     )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             assert explain_pending[0]["key"] == "idx_outbox_status_next_attempt"
 
             # Verify EXPLAIN uses exact index for PROCESSING sweeper query
             explain_processing = (
-                await conn.execute(
-                    text(
-                        """
+                (
+                    await conn.execute(
+                        text(
+                            """
                         EXPLAIN SELECT id FROM outbox_events
                         WHERE status = 'PROCESSING'
                           AND updated_at < NOW() - INTERVAL 120 SECOND
                         """
+                        )
                     )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
             assert explain_processing[0]["key"] == "idx_outbox_status_updated"
     finally:
         if inserted_ids:
             async with db_module.engine.begin() as conn:
                 await conn.execute(
-                    text(f"DELETE FROM outbox_events WHERE id IN ({','.join(map(str, inserted_ids))})")
+                    text(
+                        f"DELETE FROM outbox_events WHERE id IN ({','.join(map(str, inserted_ids))})"
+                    )
                 )

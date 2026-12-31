@@ -1,6 +1,7 @@
 """
 All services related to customer management used across Booking Engine routes.
 """
+
 from datetime import datetime
 
 from sqlalchemy import text
@@ -11,7 +12,13 @@ from app.database import engine
 
 
 # DATABASE OPERATIONS
-async def create_customer(organization_id: int, name: str, email: str | None, phone: str | None, is_active: bool) -> int | None:
+async def create_customer(
+    organization_id: int,
+    name: str,
+    email: str | None,
+    phone: str | None,
+    is_active: bool,
+) -> int | None:
     """
     Creates a customer record for an organization.
 
@@ -30,18 +37,29 @@ async def create_customer(organization_id: int, name: str, email: str | None, ph
         INSERT INTO customers (organization_id, name, email, phone, is_active)
         VALUES (:organization_id, :name, :email, :phone, :is_active)
         """
-        await conn.execute(text(create_query), {"organization_id": organization_id, "name": name,
-                                                "email": email, "phone": phone, "is_active": is_active})
+        await conn.execute(
+            text(create_query),
+            {
+                "organization_id": organization_id,
+                "name": name,
+                "email": email,
+                "phone": phone,
+                "is_active": is_active,
+            },
+        )
 
         search_query = """
         SELECT id FROM customers
         WHERE organization_id = :organization_id AND name = :name
         ORDER BY id DESC LIMIT 1
         """
-        query = await conn.execute(text(search_query), {"organization_id": organization_id, "name": name})
+        query = await conn.execute(
+            text(search_query), {"organization_id": organization_id, "name": name}
+        )
         recent_customer = query.scalar()
 
-    return recent_customer # id
+    return recent_customer  # id
+
 
 async def search_customer_by_id(customer_id: int) -> dict | None:
     """
@@ -54,16 +72,20 @@ async def search_customer_by_id(customer_id: int) -> dict | None:
         dict | None: The customer record as a dictionary, or None if it does not exist
     """
     async with engine.connect() as conn:
-        query = await conn.execute(text("SELECT * FROM customers WHERE id = :id"), {"id": customer_id})
+        query = await conn.execute(
+            text("SELECT * FROM customers WHERE id = :id"), {"id": customer_id}
+        )
         results = query.mappings().one_or_none()
 
     return results
 
-async def list_customers_filtered(organization_id: int,
-                                  email: str | None,
-                                  phone: str | None,
-                                  last_appointment_at: datetime | None,
-                                  is_active: bool = True
+
+async def list_customers_filtered(
+    organization_id: int,
+    email: str | None,
+    phone: str | None,
+    last_appointment_at: datetime | None,
+    is_active: bool = True,
 ) -> list[dict] | None:
     """
     Lists customers using a set of optional filters.
@@ -105,7 +127,14 @@ async def list_customers_filtered(organization_id: int,
 
     return registered_customers
 
-async def update_customers(id: int, name: str | None, email: str | None, phone: str | None, is_active: bool | None) -> dict | None:
+
+async def update_customers(
+    id: int,
+    name: str | None,
+    email: str | None,
+    phone: str | None,
+    is_active: bool | None,
+) -> dict | None:
     """
     Updates the editable fields of a customer record.
 
@@ -147,10 +176,13 @@ async def update_customers(id: int, name: str | None, email: str | None, phone: 
 
         await conn.execute(text(query), params)
 
-        retrieve_query = await conn.execute(text("SELECT * FROM customers WHERE id = :id"), {"id": id})
+        retrieve_query = await conn.execute(
+            text("SELECT * FROM customers WHERE id = :id"), {"id": id}
+        )
         updated_customer = retrieve_query.mappings().one_or_none()
 
     return updated_customer
+
 
 async def change_customer_is_active(id: int, is_active: bool) -> bool | None:
     """
@@ -171,7 +203,10 @@ async def change_customer_is_active(id: int, is_active: bool) -> bool | None:
 
     return True
 
-async def update_customer_last_appointment(customer_id: int, last_appointment_at: datetime) -> bool:
+
+async def update_customer_last_appointment(
+    customer_id: int, last_appointment_at: datetime
+) -> bool:
     """
     Updates the timestamp of the customer's most recent appointment.
 
@@ -186,12 +221,18 @@ async def update_customer_last_appointment(customer_id: int, last_appointment_at
         update_query = """
         UPDATE customers SET last_appointment_at = :last_appointment_at WHERE id = :id
         """
-        await conn.execute(text(update_query), {"last_appointment_at": last_appointment_at, "id": customer_id})
+        await conn.execute(
+            text(update_query),
+            {"last_appointment_at": last_appointment_at, "id": customer_id},
+        )
 
     return True
 
+
 # Access verification function
-async def check_customer_access(user_id: int, organization_id: int, allow_staff: bool = True):
+async def check_customer_access(
+    user_id: int, organization_id: int, allow_staff: bool = True
+):
     """
     Validates whether a user can access customer records for a specific organization.
 
@@ -210,7 +251,10 @@ async def check_customer_access(user_id: int, organization_id: int, allow_staff:
     user_is_root = is_owner["organization_id"] is None
     user_is_owner_role = is_owner["role"] == "OWNER"
     user_owns_org = is_owner["organization_id"] == organization_id
-    user_is_staff = is_professional is not None and is_professional["organization_id"] == organization_id
+    user_is_staff = (
+        is_professional is not None
+        and is_professional["organization_id"] == organization_id
+    )
 
     # ROOT always passes, if not it must be OWNER + be in the same org
     if user_is_root:

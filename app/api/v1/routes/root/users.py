@@ -1,6 +1,7 @@
 """
 Routes for root-level user administration.
 """
+
 import logging
 
 from app.logging_config import sanitize_for_logging
@@ -31,10 +32,13 @@ from app.config import API_VERSION
 # Configure router
 router = APIRouter(prefix="/v1/root")
 
+
 # CREATE a new account
 @router.post("/users", status_code=201)
 @limiter.limit("50/minute")
-async def create_account(request: Request, user: UserCreate, user_id: int | None = Depends(verify_user_token)):
+async def create_account(
+    request: Request, user: UserCreate, user_id: int | None = Depends(verify_user_token)
+):
     """
     Creates a new user account for the root administrator.
 
@@ -51,11 +55,16 @@ async def create_account(request: Request, user: UserCreate, user_id: int | None
     """
     # Check root access
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You do not have permission to access this resource.")
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this resource.",
+        )
 
     # Check if the to-be added staff email is already registered; if it is, return 409
     if await search_user_by_email(user.email):
-        raise HTTPException(status_code=409, detail="Staff email is already registered.")
+        raise HTTPException(
+            status_code=409, detail="Staff email is already registered."
+        )
 
     # If the new account to be created is root, return 409
     if user.role == "ROOT":
@@ -68,7 +77,7 @@ async def create_account(request: Request, user: UserCreate, user_id: int | None
         user.email,
         user.password,
         user.role,
-        user.is_active
+        user.is_active,
     )
 
     # ==== AUDIT LOGS ENTRY ====
@@ -78,7 +87,7 @@ async def create_account(request: Request, user: UserCreate, user_id: int | None
         "name": user.name,
         "email": user.email,
         "role": user.role,
-        "is_active": user.is_active
+        "is_active": user.is_active,
     }
 
     # Get IP Address
@@ -88,13 +97,13 @@ async def create_account(request: Request, user: UserCreate, user_id: int | None
     await log_action(
         organization_id=user.organization_id,
         actor_user_id=user_id,
-        action='CREATE',
-        entity_type='USER',
+        action="CREATE",
+        entity_type="USER",
         entity_id=new_account_id,
         old_values=None,
         new_values=new_values,
         metadata={"source": "api", "version": API_VERSION},
-        ip_address=ip_address
+        ip_address=ip_address,
     )
     # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -109,6 +118,7 @@ async def create_account(request: Request, user: UserCreate, user_id: int | None
         "message": f"ROOT: User account created successfully. UserID = {new_account_id}, OrgID = {user.organization_id}."
     }
     return success_dict
+
 
 # READ all users information
 @router.get("/users", status_code=200)
@@ -128,7 +138,10 @@ async def get_users(request: Request, user_id: int | None = Depends(verify_user_
     """
     # Check root access
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You do not have permission to access this resource.")
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this resource.",
+        )
 
     # Else, get all users based on the filters
     users_list = await list_all_users()
@@ -136,10 +149,13 @@ async def get_users(request: Request, user_id: int | None = Depends(verify_user_
     # Return users list
     return users_list
 
+
 # Read a specific user information
 @router.get("/users/{id}", status_code=200)
 @limiter.limit("200/minute")
-async def get_user(request: Request, id: int, user_id: int | None = Depends(verify_user_token)):
+async def get_user(
+    request: Request, id: int, user_id: int | None = Depends(verify_user_token)
+):
     """
     Retrieves information about a specific user by ID.
 
@@ -164,12 +180,21 @@ async def get_user(request: Request, id: int, user_id: int | None = Depends(veri
     if await is_root(user_id):
         return user_info
     else:
-        raise HTTPException(status_code=403, detail="You do not have permission to access this resource.")
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this resource.",
+        )
+
 
 # UPDATE a user's information
 @router.patch("/users/{id}", status_code=200)
 @limiter.limit("50/minute")
-async def elevated_user_update(request: Request, id: int, user: UserUpdateAdmin, user_id: int | None = Depends(verify_user_token)):
+async def elevated_user_update(
+    request: Request,
+    id: int,
+    user: UserUpdateAdmin,
+    user_id: int | None = Depends(verify_user_token),
+):
     """
     Updates a user's information from an administrator perspective.
 
@@ -194,27 +219,39 @@ async def elevated_user_update(request: Request, id: int, user: UserUpdateAdmin,
 
     # Check current user's access
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You do not have permission to access this resource.")
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this resource.",
+        )
 
     # Else, update user info and return success message
-    is_updated = await update_user_admin(id, user.name, user.email, user.password, user.role, user.is_active)
+    is_updated = await update_user_admin(
+        id, user.name, user.email, user.password, user.role, user.is_active
+    )
 
     # If the server didn't receive a user updated info dict, return 400
     if not is_updated:
-        raise HTTPException(status_code=400, detail="An error occured while updating the user's information")
+        raise HTTPException(
+            status_code=400,
+            detail="An error occured while updating the user's information",
+        )
 
     # ==== AUDIT LOGS ENTRY ====
     # Add new values to a dict and log action
     old_values = await search_user_by_id(user_id)
     new_values = {}
-    if user.name is not None: new_values["name"] = user.name
-    if user.email is not None: new_values["email"] = user.email
+    if user.name is not None:
+        new_values["name"] = user.name
+    if user.email is not None:
+        new_values["email"] = user.email
 
     # Get IP Address
     ip_address = get_ip_from_request(request)
 
     # Get user organization_id
-    user_organization_id = int(old_values["organization_id"]) if old_values["organization_id"] else None
+    user_organization_id = (
+        int(old_values["organization_id"]) if old_values["organization_id"] else None
+    )
 
     # Filter sensive information out of old_values
     old_values = sanitize_audit_values(old_values)
@@ -224,13 +261,13 @@ async def elevated_user_update(request: Request, id: int, user: UserUpdateAdmin,
     await log_action(
         organization_id=user_organization_id,
         actor_user_id=user_id,
-        action='UPDATE',
-        entity_type='USER',
+        action="UPDATE",
+        entity_type="USER",
         entity_id=user_id,
         old_values=old_values,
         new_values=new_values,
         metadata={"source": "api", "version": API_VERSION},
-        ip_address=ip_address
+        ip_address=ip_address,
     )
     # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -245,9 +282,12 @@ async def elevated_user_update(request: Request, id: int, user: UserUpdateAdmin,
     # Else, return the newly updated user info
     return is_updated
 
+
 @router.delete("/users/{id}", status_code=200)
 @limiter.limit("30/minute")
-async def delete_user(request: Request, id: int, user_id: int | None = Depends(verify_user_token)):
+async def delete_user(
+    request: Request, id: int, user_id: int | None = Depends(verify_user_token)
+):
     """
     Deactivates an existing user account.
 
@@ -271,7 +311,10 @@ async def delete_user(request: Request, id: int, user_id: int | None = Depends(v
 
     # Check current user's access, return 403
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You do not have permission to access this resource.")
+        raise HTTPException(
+            status_code=403,
+            detail="You do not have permission to access this resource.",
+        )
 
     # Else, change the account is_active to false
     is_deactivated = await change_user_is_active(id, False)
@@ -281,15 +324,15 @@ async def delete_user(request: Request, id: int, user_id: int | None = Depends(v
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
         old_values = user_info
-        new_values = {
-            "is_active": False
-        }
+        new_values = {"is_active": False}
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get user organization_id
-        user_organization_id = int(user_info["organization_id"]) if user_info["organization_id"] else None
+        user_organization_id = (
+            int(user_info["organization_id"]) if user_info["organization_id"] else None
+        )
 
         # Filter sensive information out of old_values
         old_values = sanitize_audit_values(old_values)
@@ -299,24 +342,21 @@ async def delete_user(request: Request, id: int, user_id: int | None = Depends(v
         await log_action(
             organization_id=user_organization_id,
             actor_user_id=user_id,
-            action='DELETE',
-            entity_type='USER',
+            action="DELETE",
+            entity_type="USER",
             entity_id=id,
             old_values=old_values,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
         # ==== STRUCTURED LOGGING ====
         logger.info(
-            f"ROOT: User account deleted: id={id}, "
-            f"org_id={user_organization_id}"
+            f"ROOT: User account deleted: id={id}, org_id={user_organization_id}"
         )
 
-        success_dict = {
-            "message": f"ROOT: User of id {id} has been deactivated."
-        }
+        success_dict = {"message": f"ROOT: User of id {id} has been deactivated."}
 
         return success_dict

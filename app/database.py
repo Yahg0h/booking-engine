@@ -17,6 +17,7 @@ DEFAULT_INNODB_LOCK_WAIT_TIMEOUT = 2
 # Creates the DATABASE URL using the credentials from config.py
 DATABASE_URL = f"mysql+aiomysql://{settings.DB_USER}:{settings.DB_PASSWORD}@{settings.DB_HOST}:{settings.DB_PORT}/{settings.DB_NAME}"
 
+
 def register_lock_wait_timeout(
     async_engine: AsyncEngine,
     timeout_seconds: int = DEFAULT_INNODB_LOCK_WAIT_TIMEOUT,
@@ -25,14 +26,18 @@ def register_lock_wait_timeout(
     Registers a physical connection listener on `async_engine.sync_engine`
     to enforce UTC session timezone and InnoDB row lock wait timeout.
     """
+
     @event.listens_for(async_engine.sync_engine, "connect")
     def _set_mysql_session_defaults(dbapi_connection, connection_record) -> None:
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute("SET SESSION time_zone = '+00:00'")
-            cursor.execute(f"SET SESSION innodb_lock_wait_timeout = {int(timeout_seconds)}")
+            cursor.execute(
+                f"SET SESSION innodb_lock_wait_timeout = {int(timeout_seconds)}"
+            )
         finally:
             cursor.close()
+
 
 # Creates the async engine for MySQL
 engine = create_async_engine(
@@ -47,6 +52,7 @@ AsyncSessionLocal = async_sessionmaker(
     class_=AsyncSession,
     expire_on_commit=False
 )
+
 
 # Dependency function for FastAPI
 async def get_db():
@@ -66,6 +72,7 @@ async def get_db():
             yield session
         finally:
             await session.close()
+
 
 # Database connection function
 async def check_database_connection() -> tuple[bool, str | None]:

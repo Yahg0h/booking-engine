@@ -6,6 +6,7 @@ from passlib.context import CryptContext
 
 pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
 
+
 def hash_password(password: str) -> str:
     """
     Hashes a plain-text password using Argon2.
@@ -17,6 +18,7 @@ def hash_password(password: str) -> str:
         str: The hashed password value
     """
     return pwd_context.hash(password)
+
 
 def verify_password(password: str, hashed: str) -> bool:
     """

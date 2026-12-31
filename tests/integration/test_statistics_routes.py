@@ -1,6 +1,6 @@
 """Integration tests for organization and root statistics routes."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -11,8 +11,8 @@ from app.api.v1.services import cache_service
 from app.api.v1.services.auth_service import verify_user_token
 from app.main import app
 
-START_DATE = datetime(2025, 1, 1, tzinfo=timezone.utc)
-END_DATE = datetime(2025, 2, 1, tzinfo=timezone.utc)
+START_DATE = datetime(2025, 1, 1, tzinfo=UTC)
+END_DATE = datetime(2025, 2, 1, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -59,7 +59,9 @@ def _mock_cache_miss(monkeypatch):
     return get_cached, set_cached
 
 
-def _assert_cached_result(get_cached, set_cached, route_name: str, stats: dict, ttl: int):
+def _assert_cached_result(
+    get_cached, set_cached, route_name: str, stats: dict, ttl: int
+):
     get_cached.assert_called_once()
     cache_key = get_cached.call_args.args[0]
     assert cache_key.startswith(f"cache:{route_name}:")
@@ -70,6 +72,7 @@ def _assert_cached_result(get_cached, set_cached, route_name: str, stats: dict, 
 # ==========================================
 # Root statistics routes
 # ==========================================
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -102,7 +105,15 @@ def _assert_cached_result(get_cached, set_cached, route_name: str, stats: dict, 
     ],
 )
 async def test_root_global_statistics_routes_return_and_cache_results(
-    client, monkeypatch, authenticated_headers, kind, path, service_name, route_name, ttl, service_args
+    client,
+    monkeypatch,
+    authenticated_headers,
+    kind,
+    path,
+    service_name,
+    route_name,
+    ttl,
+    service_args,
 ):
     stats = _statistics_result(kind)
     service_mock = AsyncMock(return_value=stats)
@@ -124,13 +135,42 @@ async def test_root_global_statistics_routes_return_and_cache_results(
 @pytest.mark.parametrize(
     ("kind", "path_suffix", "service_name", "route_name", "ttl", "service_args"),
     [
-        ("appointments", "appointments", "get_appointments_statistics", "appointment_statistics", 300, (None, None, None)),
-        ("revenue", "revenue", "get_revenue_statistics", "revenue_statistics", 600, (None, None, None, "week")),
-        ("customers", "customers", "get_customers_statistics", "customer_statistics", 900, (None, None, None)),
+        (
+            "appointments",
+            "appointments",
+            "get_appointments_statistics",
+            "appointment_statistics",
+            300,
+            (None, None, None),
+        ),
+        (
+            "revenue",
+            "revenue",
+            "get_revenue_statistics",
+            "revenue_statistics",
+            600,
+            (None, None, None, "week"),
+        ),
+        (
+            "customers",
+            "customers",
+            "get_customers_statistics",
+            "customer_statistics",
+            900,
+            (None, None, None),
+        ),
     ],
 )
 async def test_root_organization_statistics_routes_return_and_cache_results(
-    client, monkeypatch, authenticated_headers, kind, path_suffix, service_name, route_name, ttl, service_args
+    client,
+    monkeypatch,
+    authenticated_headers,
+    kind,
+    path_suffix,
+    service_name,
+    route_name,
+    ttl,
+    service_args,
 ):
     organization_id = 321
     stats = _statistics_result(kind)
@@ -159,17 +199,47 @@ async def test_root_organization_statistics_routes_return_and_cache_results(
 # Organization statistics routes
 # ==========================================
 
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("kind", "path_suffix", "service_name", "route_name", "ttl", "service_args"),
     [
-        ("appointments", "appointments", "get_appointments_statistics", "appointment_statistics", 300, (None, None)),
-        ("revenue", "revenue", "get_revenue_statistics", "revenue_statistics", 600, (None, None, "week")),
-        ("customers", "customers", "get_customers_statistics", "customer_statistics", 900, (None, None)),
+        (
+            "appointments",
+            "appointments",
+            "get_appointments_statistics",
+            "appointment_statistics",
+            300,
+            (None, None),
+        ),
+        (
+            "revenue",
+            "revenue",
+            "get_revenue_statistics",
+            "revenue_statistics",
+            600,
+            (None, None, "week"),
+        ),
+        (
+            "customers",
+            "customers",
+            "get_customers_statistics",
+            "customer_statistics",
+            900,
+            (None, None),
+        ),
     ],
 )
 async def test_organization_statistics_routes_return_and_cache_results(
-    client, monkeypatch, authenticated_headers, kind, path_suffix, service_name, route_name, ttl, service_args
+    client,
+    monkeypatch,
+    authenticated_headers,
+    kind,
+    path_suffix,
+    service_name,
+    route_name,
+    ttl,
+    service_args,
 ):
     organization_id = 654
     stats = _statistics_result(kind)
@@ -181,7 +251,9 @@ async def test_organization_statistics_routes_return_and_cache_results(
         "search_organization_by_id",
         AsyncMock(return_value={"id": organization_id}),
     )
-    monkeypatch.setattr(organizations_route, "check_organization_access", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        organizations_route, "check_organization_access", AsyncMock(return_value=True)
+    )
 
     response = await client.get(
         f"/v1/organizations/{organization_id}/statistics/{path_suffix}",

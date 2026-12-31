@@ -15,7 +15,7 @@ Integration coverage for appointment rescheduling:
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -87,23 +87,20 @@ async def _book_slot(
 @pytest.mark.asyncio
 async def test_reschedule_cancels_old_creates_new_and_offers_origin_to_waitlist(client):
     """
-    Verifies rescheduling behavior:
-- Old appointment transitions to CANCELLED with active_slot IS NULL.
-- New appointment is created with SCHEDULED, rescheduled_from_id == old_id, and
-      end_at derived from procedure duration (ignoring client end_at).
-- Freed origin slot is immediately offered to next eligible waitlist entry.
-- Audit log records new entity_id and rescheduled_from_id.
+        Verifies rescheduling behavior:
+    - Old appointment transitions to CANCELLED with active_slot IS NULL.
+    - New appointment is created with SCHEDULED, rescheduled_from_id == old_id, and
+          end_at derived from procedure duration (ignoring client end_at).
+    - Freed origin slot is immediately offered to next eligible waitlist entry.
+    - Audit log records new entity_id and rescheduled_from_id.
     """
     root = await api_register_root(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    origin_slot = (
-        datetime.now(timezone.utc).replace(
-            hour=14, minute=0, second=0, microsecond=0, tzinfo=None
-        )
-        + timedelta(days=16)
-    )
+    origin_slot = datetime.now(UTC).replace(
+        hour=14, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=16)
     dest_slot = origin_slot.replace(hour=9, minute=0)
 
     old_appt_id = await _book_slot(client, setup, origin_slot)
@@ -137,7 +134,7 @@ async def test_reschedule_cancels_old_creates_new_and_offers_origin_to_waitlist(
         json={
             "professional_id": setup["prof_id"],
             "customer_id": wl_cust_id,
-            "start_at": origin_slot.replace(tzinfo=timezone.utc).isoformat(),
+            "start_at": origin_slot.replace(tzinfo=UTC).isoformat(),
         },
         headers=setup["owner_headers"],
     )
@@ -293,12 +290,9 @@ async def test_reschedule_across_different_professionals(client):
                 {"prof_id": prof_b_id, "day": day},
             )
 
-    slot_a = (
-        datetime.now(timezone.utc).replace(
-            hour=10, minute=0, second=0, microsecond=0, tzinfo=None
-        )
-        + timedelta(days=17)
-    )
+    slot_a = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=17)
     slot_b = slot_a.replace(hour=11, minute=0)
     old_appt_id = await _book_slot(client, setup, slot_a, prof_id=setup["prof_id"])
 
@@ -374,12 +368,9 @@ async def test_reschedule_rollback_restores_old_appointment_when_insert_fails(cl
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    origin_slot = (
-        datetime.now(timezone.utc).replace(
-            hour=14, minute=0, second=0, microsecond=0, tzinfo=None
-        )
-        + timedelta(days=18)
-    )
+    origin_slot = datetime.now(UTC).replace(
+        hour=14, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=18)
     dest_slot = origin_slot.replace(hour=9, minute=0)
 
     old_appt_id = await _book_slot(client, setup, origin_slot)
@@ -446,12 +437,9 @@ async def test_concurrent_reschedules_to_same_destination_one_200_one_409(client
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    day_base = (
-        datetime.now(timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0, tzinfo=None
-        )
-        + timedelta(days=19)
-    )
+    day_base = datetime.now(UTC).replace(
+        hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=19)
     origin_1 = day_base.replace(hour=16, minute=0)
     origin_2 = day_base.replace(hour=14, minute=0)
     dest_slot = day_base.replace(hour=9, minute=0)
@@ -519,7 +507,9 @@ async def test_concurrent_reschedules_to_same_destination_one_200_one_409(client
 
 
 @pytest.mark.asyncio
-async def test_reschedule_to_exact_same_slot_succeeds_and_noop_patch_returns_422(client):
+async def test_reschedule_to_exact_same_slot_succeeds_and_noop_patch_returns_422(
+    client,
+):
     """
     Verifies that:
     - Rescheduling to the exact same slot (origin == destination) succeeds because
@@ -530,12 +520,9 @@ async def test_reschedule_to_exact_same_slot_succeeds_and_noop_patch_returns_422
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    slot = (
-        datetime.now(timezone.utc).replace(
-            hour=10, minute=0, second=0, microsecond=0, tzinfo=None
-        )
-        + timedelta(days=20)
-    )
+    slot = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=20)
     appt_id = await _book_slot(client, setup, slot)
 
     with (
@@ -605,8 +592,11 @@ async def test_reschedule_to_exact_same_slot_succeeds_and_noop_patch_returns_422
     assert new_row["status"] == "SCHEDULED"
     assert new_row["active_slot"] == slot
 
+
 @pytest.mark.asyncio
-async def test_patch_edge_cases_prof_change_procedure_recalc_and_invalid_reschedule_status(client):
+async def test_patch_edge_cases_prof_change_procedure_recalc_and_invalid_reschedule_status(
+    client,
+):
     """
     Covers reviewer edge cases on PATCH:
     1. Changing `professional_id` without `start_at` is treated as a full reschedule
@@ -631,7 +621,12 @@ async def test_patch_edge_cases_prof_change_procedure_recalc_and_invalid_resched
         headers=setup["owner_headers"],
     )
     assert proc60_resp.status_code == 201
-    proc60_id = int(proc60_resp.json()["message"].split("ProcedureID = ")[1].split(",")[0].rstrip("."))
+    proc60_id = int(
+        proc60_resp.json()["message"]
+        .split("ProcedureID = ")[1]
+        .split(",")[0]
+        .rstrip(".")
+    )
 
     # Create a second professional offering both procedures
     async with db_module.engine.begin() as conn:
@@ -647,7 +642,9 @@ async def test_patch_edge_cases_prof_change_procedure_recalc_and_invalid_resched
         prof2_id = int(
             (
                 await conn.execute(
-                    text("SELECT id FROM professionals WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"),
+                    text(
+                        "SELECT id FROM professionals WHERE organization_id = :org_id ORDER BY id DESC LIMIT 1"
+                    ),
                     {"org_id": setup["org_id"]},
                 )
             ).scalar()
@@ -673,17 +670,25 @@ async def test_patch_edge_cases_prof_change_procedure_recalc_and_invalid_resched
                 {"prof_id": prof2_id, "day": day},
             )
 
-    slot = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=21)
-    )
+    slot = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=21)
     appt_id = await _book_slot(client, setup, slot)
 
     with (
-        patch.object(appointments_route, "search_appointment_by_id", new=search_appointment_as_dict),
-        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
-        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch.object(
+            appointments_route,
+            "search_appointment_by_id",
+            new=search_appointment_as_dict,
+        ),
+        patch.object(
+            appointments_route, "search_procedure_by_id", new=search_procedure_as_dict
+        ),
+        patch.object(
+            appointments_route,
+            "search_professional_by_id",
+            new=search_professional_as_dict,
+        ),
     ):
         # Case 3: Reschedule with status=COMPLETED -> 422
         bad_status_resp = await client.patch(
@@ -711,7 +716,9 @@ async def test_patch_edge_cases_prof_change_procedure_recalc_and_invalid_resched
         )
         assert proc_resp.status_code == 200, proc_resp.text
         assert int(proc_resp.json()["id"]) == appt_id
-        assert datetime.fromisoformat(proc_resp.json()["end_at"]) == slot + timedelta(minutes=60)
+        assert datetime.fromisoformat(proc_resp.json()["end_at"]) == slot + timedelta(
+            minutes=60
+        )
 
         # Case 1: Change professional_id without start_at -> cancel + insert on prof2_id
         prof_resp = await client.patch(

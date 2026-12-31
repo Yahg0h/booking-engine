@@ -1,7 +1,8 @@
 """
 Routes for managing booking availability.
 """
-from datetime import date, datetime, timezone
+
+from datetime import UTC, date, datetime
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -15,10 +16,17 @@ from app.api.v1.services.professional_service import search_professional_by_id
 # Configure router
 router = APIRouter(prefix="/v1")
 
+
 @router.get("/availability", status_code=200)
 @limiter.limit("100/minute")
 @cached(ttl=5)
-async def booking_availability(request: Request, organization_id: int, professional_id: int, procedure_id: int, date: date):
+async def booking_availability(
+    request: Request,
+    organization_id: int,
+    professional_id: int,
+    procedure_id: int,
+    date: date,
+):
     """
     Checks for available booking slots on a specific date.
 
@@ -41,18 +49,25 @@ async def booking_availability(request: Request, organization_id: int, professio
 
     # If any of them doesn't exist, return 404
     if not organization or not professional or not procedure:
-        raise HTTPException(status_code=404, detail="Organization, professional or procedure not found. Please retry.")
+        raise HTTPException(
+            status_code=404,
+            detail="Organization, professional or procedure not found. Please retry.",
+        )
 
     # Verify if the date input is lesser than today
-    now = datetime.now(timezone.utc).date()
+    now = datetime.now(UTC).date()
 
     # If it is, raise 422
     if date < now:
-        raise HTTPException(status_code=422, detail="The appointment date must be from today onwards.")
+        raise HTTPException(
+            status_code=422, detail="The appointment date must be from today onwards."
+        )
 
     # Call availability service and return all available slots
     try:
-        available_slots = await availability_service(organization_id, professional_id, procedure_id, date)
+        available_slots = await availability_service(
+            organization_id, professional_id, procedure_id, date
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 

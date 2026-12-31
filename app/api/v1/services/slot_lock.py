@@ -3,7 +3,7 @@ Token-owned Redis distributed locks per appointment time slot.
 Uses atomic SET NX EX acquisition and Lua ownership verification on release.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import redis
@@ -35,9 +35,9 @@ def slot_lock_key(professional_id: int, start_at: datetime) -> str:
         str: Formatted lock key `lock:slot:{professional_id}:{utc_epoch_seconds}`
     """
     if start_at.tzinfo is None:
-        normalized_utc = start_at.replace(tzinfo=timezone.utc)
+        normalized_utc = start_at.replace(tzinfo=UTC)
     else:
-        normalized_utc = start_at.astimezone(timezone.utc)
+        normalized_utc = start_at.astimezone(UTC)
 
     epoch_seconds = int(normalized_utc.timestamp())
     return f"lock:slot:{professional_id}:{epoch_seconds}"

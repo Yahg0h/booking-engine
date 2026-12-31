@@ -1,6 +1,7 @@
 """
 Configure system-wide structured logging and provide utilities for masking sensitive PII.
 """
+
 import logging
 import sys
 from typing import Literal
@@ -49,7 +50,11 @@ def sanitize_for_logging(value: str | None, field_type: str) -> str:
         domain_part = value[at_index:]
 
         if len(local_part) <= 2:
-            sanitized_local = f"{local_part[0]}***{local_part[-1]}" if len(local_part) > 1 else f"{local_part[0]}***"
+            sanitized_local = (
+                f"{local_part[0]}***{local_part[-1]}"
+                if len(local_part) > 1
+                else f"{local_part[0]}***"
+            )
         else:
             sanitized_local = f"{local_part[0]}**{local_part[-1]}"
 
@@ -58,10 +63,14 @@ def sanitize_for_logging(value: str | None, field_type: str) -> str:
     elif field_type == "phone":
         # Sanitize phone: first and last digits visible
         # Example: +55 9***4-5**9 (only digits considered)
-        digits_only = ''.join(filter(str.isdigit, value))
+        digits_only = "".join(filter(str.isdigit, value))
 
         if len(digits_only) <= 2:
-            return f"{digits_only[0]}***{digits_only[-1]}" if len(digits_only) > 1 else "***"
+            return (
+                f"{digits_only[0]}***{digits_only[-1]}"
+                if len(digits_only) > 1
+                else "***"
+            )
 
         first_digit = digits_only[0]
         last_digit = digits_only[-1]
@@ -111,7 +120,7 @@ def setup_logging(log_format: Literal["TEXT", "JSON"], log_level: str) -> None:
         # Simple TEXT format
         formatter = logging.Formatter(
             "[%(asctime)s] %(levelname)s em %(name)s: %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S"
+            datefmt="%Y-%m-%d %H:%M:%S",
         )
 
     # Add formatter to the handler and handler to logger root

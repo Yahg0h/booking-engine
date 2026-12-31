@@ -7,7 +7,7 @@ Integration tests for shared slot locks across waitlist and appointment operatio
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -39,11 +39,9 @@ async def test_offer_and_direct_booking_generate_identical_slot_lock_keys(client
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    slot_utc = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0)
-        + timedelta(days=25)
-    )
+    slot_utc = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0
+    ) + timedelta(days=25)
     slot_naive = slot_utc.replace(tzinfo=None)
     expected_key = slot_lock.slot_lock_key(setup["prof_id"], slot_naive)
 
@@ -92,8 +90,7 @@ async def test_offer_and_direct_booking_generate_identical_slot_lock_keys(client
                 "c2": cust2_id,
                 "j1": slot_naive - timedelta(hours=2),
                 "j2": slot_naive - timedelta(hours=1),
-                "exp": datetime.now(timezone.utc).replace(tzinfo=None)
-                + timedelta(minutes=15),
+                "exp": datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=15),
             },
         )
         entry1_id = int(
@@ -217,11 +214,9 @@ async def test_concurrent_confirm_offer_and_direct_booking_only_one_wins(client)
     root_headers = await api_login_headers(client, root["email"], root["password"])
     setup = await setup_appointment_prerequisites(client, root_headers)
 
-    slot_naive = (
-        datetime.now(timezone.utc)
-        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
-        + timedelta(days=26)
-    )
+    slot_naive = datetime.now(UTC).replace(
+        hour=10, minute=0, second=0, microsecond=0, tzinfo=None
+    ) + timedelta(days=26)
 
     async with db_module.engine.begin() as conn:
         await conn.execute(
@@ -265,8 +260,7 @@ async def test_concurrent_confirm_offer_and_direct_booking_only_one_wins(client)
                 "slot": slot_naive,
                 "wl_cust": setup["cust_id"],
                 "joined": slot_naive - timedelta(hours=2),
-                "exp": datetime.now(timezone.utc).replace(tzinfo=None)
-                + timedelta(minutes=15),
+                "exp": datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=15),
             },
         )
         entry_id = int(

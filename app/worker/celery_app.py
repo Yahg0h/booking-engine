@@ -23,6 +23,7 @@ def _build_redis_url() -> str:
         return f"redis://:{encoded_password}@{host}:{port}/{db}"
     return f"redis://{host}:{port}/{db}"
 
+
 REDIS_CELERY_URL = _build_redis_url()
 
 celery_app = Celery(

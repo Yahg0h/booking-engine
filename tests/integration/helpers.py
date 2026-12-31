@@ -21,17 +21,21 @@ async def search_appointment_as_dict(id: int):
     result = await appointment_service.search_appointment_by_id(id)
     return dict(result) if result is not None else None
 
+
 async def search_procedure_as_dict(id: int):
     result = await procedure_service.search_procedure_by_id(id)
     return dict(result) if result is not None else None
+
 
 async def search_professional_as_dict(id: int):
     result = await professional_service.search_professional_by_id(id)
     return dict(result) if result is not None else None
 
+
 async def search_customer_as_dict(id: int):
     result = await customer_service.search_customer_by_id(id)
     return dict(result) if result is not None else None
+
 
 async def setup_appointment_prerequisites(client, root_headers: dict) -> dict:
     """Creates Org, Owner, Professional, Procedure, Customer, and Working Hours."""
@@ -52,7 +56,9 @@ async def setup_appointment_prerequisites(client, root_headers: dict) -> dict:
         headers=owner_headers,
     )
     assert prof_resp.status_code == 201
-    prof_id = int(prof_resp.json()["message"].split("PfID = ")[1].split(",")[0].rstrip("."))
+    prof_id = int(
+        prof_resp.json()["message"].split("PfID = ")[1].split(",")[0].rstrip(".")
+    )
 
     proc_resp = await client.post(
         "/v1/procedures",
@@ -66,9 +72,14 @@ async def setup_appointment_prerequisites(client, root_headers: dict) -> dict:
         headers=owner_headers,
     )
     assert proc_resp.status_code == 201
-    proc_id = int(proc_resp.json()["message"].split("ProcedureID = ")[1].split(",")[0].rstrip("."))
+    proc_id = int(
+        proc_resp.json()["message"].split("ProcedureID = ")[1].split(",")[0].rstrip(".")
+    )
 
-    with patch("app.api.v1.routes.professionals.search_professional_by_id", new=search_professional_as_dict):
+    with patch(
+        "app.api.v1.routes.professionals.search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         link_resp = await client.post(
             f"/v1/professionals/{prof_id}/procedures",
             json={
@@ -80,7 +91,10 @@ async def setup_appointment_prerequisites(client, root_headers: dict) -> dict:
         )
         assert link_resp.status_code == 201
 
-    with patch("app.api.v1.routes.professionals.search_professional_by_id", new=search_professional_as_dict):
+    with patch(
+        "app.api.v1.routes.professionals.search_professional_by_id",
+        new=search_professional_as_dict,
+    ):
         for day in range(1, 8):
             await client.post(
                 f"/v1/professionals/{prof_id}/working-hours",
@@ -105,7 +119,9 @@ async def setup_appointment_prerequisites(client, root_headers: dict) -> dict:
         headers=owner_headers,
     )
     assert cust_resp.status_code == 201
-    cust_id = int(cust_resp.json()["message"].split("CustomerID = ")[1].split(",")[0].rstrip("."))
+    cust_id = int(
+        cust_resp.json()["message"].split("CustomerID = ")[1].split(",")[0].rstrip(".")
+    )
 
     return {
         "org_id": org_id,

@@ -1,4 +1,4 @@
-﻿"""
+"""
 Unit tests for audit_service.py
 
 All DB interactions are mocked via AsyncMock on engine.begin() / engine.connect().
@@ -34,6 +34,7 @@ def _make_conn(scalar_val=None, mapping_val=None, all_val=None) -> AsyncMock:
 # log_action
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_log_action_returns_id():
     mock_conn = _make_conn(scalar_val=101)
@@ -60,6 +61,7 @@ async def test_log_action_returns_id():
 # get_audit_logs
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_get_audit_logs_returns_list():
     rows = [{"id": 1, "action": "CREATE", "entity_type": "CUSTOMER"}]
@@ -83,6 +85,7 @@ async def test_get_audit_logs_returns_list():
 # ==========================================
 # get_ip_from_request
 # ==========================================
+
 
 def test_get_ip_from_request_from_client():
     request = MagicMock()
@@ -113,6 +116,7 @@ def test_get_ip_from_request_none():
 # ==========================================
 # sanitize_audit_values
 # ==========================================
+
 
 def test_sanitize_audit_values_removes_password_hash():
     data = {"name": "Alice", "password_hash": "secret_hash", "role": "STAFF"}

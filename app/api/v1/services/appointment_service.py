@@ -2,7 +2,7 @@
 Services for appointment records and business rules.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -134,7 +134,9 @@ async def create_slot_atomically(
                 slot_entries = [dict(r) for r in wl_res.mappings().all()]
                 slot_state = resolve_slot_status(slot_entries)
                 if slot_state in (SlotState.OFFERED, SlotState.BLOCKED):
-                    raise SlotConflictError("This time slot is reserved for the waitlist.")
+                    raise SlotConflictError(
+                        "This time slot is reserved for the waitlist."
+                    )
 
                 # Final uncached availability check & INSERT
                 available_slots = await availability_service(
@@ -199,6 +201,7 @@ async def create_slot_atomically(
 
     return appointment_id
 
+
 # DATABASE OPERATIONS
 async def create_appointment(
     organization_id: int,
@@ -223,6 +226,7 @@ async def create_appointment(
         notes=notes,
     )
 
+
 async def search_appointment_by_id(appointment_id: int) -> dict | None:
     """
     Retrieves a single appointment by ID.
@@ -234,18 +238,22 @@ async def search_appointment_by_id(appointment_id: int) -> dict | None:
         dict | None: The appointment record as a dictionary, or None if it does not exist
     """
     async with engine.connect() as conn:
-        query = await conn.execute(text("SELECT * FROM appointments WHERE id = :id"), {"id": appointment_id})
+        query = await conn.execute(
+            text("SELECT * FROM appointments WHERE id = :id"), {"id": appointment_id}
+        )
         appointment = query.mappings().one_or_none()
 
     return appointment
 
-async def list_appointments_filtered(organization_id: int | None,
-                                    customer_id: int | None,
-                                    professional_id: int | None,
-                                    procedure_id: int | None,
-                                    start_at: datetime | None,
-                                    end_at: datetime | None,
-                                    status: str | None,
+
+async def list_appointments_filtered(
+    organization_id: int | None,
+    customer_id: int | None,
+    professional_id: int | None,
+    procedure_id: int | None,
+    start_at: datetime | None,
+    end_at: datetime | None,
+    status: str | None,
 ) -> list[dict] | None:
     """
     Lists appointments using dynamic filters.
@@ -295,7 +303,10 @@ async def list_appointments_filtered(organization_id: int | None,
 
     return registered_appointments
 
-async def list_appointments_by_time_frame(organization_id: int, professional_id: int, start_at: datetime, end_at: datetime) -> list[dict] | None:
+
+async def list_appointments_by_time_frame(
+    organization_id: int, professional_id: int, start_at: datetime, end_at: datetime
+) -> list[dict] | None:
     """
     Lists appointments that overlap a time frame for a specific professional.
 
@@ -318,13 +329,21 @@ async def list_appointments_by_time_frame(organization_id: int, professional_id:
               AND start_at < :end_at
               AND end_at > :start_at
         """
-        query = await conn.execute(text(search_query), {"organization_id": organization_id, "professional_id": professional_id,
-                                                        "start_at": start_at, "end_at": end_at})
+        query = await conn.execute(
+            text(search_query),
+            {
+                "organization_id": organization_id,
+                "professional_id": professional_id,
+                "start_at": start_at,
+                "end_at": end_at,
+            },
+        )
         results = query.mappings().all()
 
         registered_appointments = [dict(appoint_row) for appoint_row in results]
 
     return registered_appointments
+
 
 async def update_appointments(
     id: int,
@@ -392,9 +411,11 @@ async def update_appointments(
 
     # 1. Pure CANCELLED / NO_SHOW transition (no reschedule)
     if status_value in ("CANCELLED", "NO_SHOW") and not is_reschedule:
-        settings = await get_organization_settings(int(existing_dict["organization_id"]))
+        settings = await get_organization_settings(
+            int(existing_dict["organization_id"])
+        )
         offer_minutes = int(settings["waitlist_offer_minutes"]) if settings else 13
-        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        now_naive = datetime.now(UTC).replace(tzinfo=None)
 
         await cancel_appointment_with_waitlist(
             appointment=existing_dict,
@@ -418,7 +439,9 @@ async def update_appointments(
         if token is None:
             for prev_key, prev_token in reversed(acquired_locks):
                 release_slot_lock(prev_key, prev_token)
-            raise SlotConflictError("Slot is currently being updated. Please try again.")
+            raise SlotConflictError(
+                "Slot is currently being updated. Please try again."
+            )
         acquired_locks.append((key, token))
 
     outbox_event_id: int | None = None
@@ -482,12 +505,19 @@ async def update_appointments(
                         },
                     )
                     dest_entries = [dict(r) for r in wl_res.mappings().all()]
-                    if resolve_slot_status(dest_entries) in (SlotState.OFFERED, SlotState.BLOCKED):
-                        raise SlotConflictError("This time slot is reserved for the waitlist.")
+                    if resolve_slot_status(dest_entries) in (
+                        SlotState.OFFERED,
+                        SlotState.BLOCKED,
+                    ):
+                        raise SlotConflictError(
+                            "This time slot is reserved for the waitlist."
+                        )
 
                     # Free the active slot before inserting the replacement appointment.
                     await conn.execute(
-                        text("UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"),
+                        text(
+                            "UPDATE appointments SET status = 'CANCELLED' WHERE id = :id"
+                        ),
                         {"id": id},
                     )
 
@@ -525,8 +555,10 @@ async def update_appointments(
                     # Offer the freed origin slot to the next eligible waitlist entry.
                     if not is_same_slot:
                         settings = await get_organization_settings(int(organization_id))
-                        offer_minutes = int(settings["waitlist_offer_minutes"]) if settings else 13
-                        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+                        offer_minutes = (
+                            int(settings["waitlist_offer_minutes"]) if settings else 13
+                        )
+                        now_naive = datetime.now(UTC).replace(tzinfo=None)
 
                         offered_entry = await offer_next_eligible_for_slot(
                             org_id=int(organization_id),
@@ -550,7 +582,9 @@ async def update_appointments(
                                 "start_at": initial_start_at.isoformat(),
                                 "reason": "RESCHEDULED",
                                 "offered_waitlist_entry_id": (
-                                    int(offered_entry["id"]) if offered_entry is not None else None
+                                    int(offered_entry["id"])
+                                    if offered_entry is not None
+                                    else None
                                 ),
                             },
                         )
@@ -566,9 +600,9 @@ async def update_appointments(
                 # PATH B: METADATA / NON-RESCHEDULE STATUS UPDATE
                 # ========================================================
                 else:
-                    is_reopening = (
-                        status_value == "SCHEDULED"
-                        and current_status in ("CANCELLED", "NO_SHOW")
+                    is_reopening = status_value == "SCHEDULED" and current_status in (
+                        "CANCELLED",
+                        "NO_SHOW",
                     )
 
                     if status_value == "COMPLETED" and current_status != "SCHEDULED":
@@ -576,7 +610,9 @@ async def update_appointments(
                             f"Cannot mark appointment as COMPLETED from status '{current_status}'."
                         )
                     if status_value == "SCHEDULED" and current_status == "COMPLETED":
-                        raise SlotConflictError("Cannot reopen a COMPLETED appointment.")
+                        raise SlotConflictError(
+                            "Cannot reopen a COMPLETED appointment."
+                        )
 
                     updates: list[str] = []
                     params: dict = {"id": id}
@@ -637,7 +673,9 @@ async def update_appointments(
                     if not updates:
                         return None
 
-                    query = f"UPDATE appointments SET {', '.join(updates)} WHERE id = :id"
+                    query = (
+                        f"UPDATE appointments SET {', '.join(updates)} WHERE id = :id"
+                    )
                     await conn.execute(text(query), params)
 
                     retrieve_query = await conn.execute(
@@ -656,6 +694,7 @@ async def update_appointments(
         dispatch_outbox_event(outbox_event_id)
 
     return result_dict
+
 
 async def appointment_completed(appointment_id: int) -> bool:
     """
@@ -702,6 +741,7 @@ async def appointment_completed(appointment_id: int) -> bool:
     invalidate_availability_cache()
     return True
 
+
 async def appointment_canceled(
     appointment_id: int,
     conn: AsyncConnection | None = None,
@@ -737,7 +777,7 @@ async def appointment_canceled(
     appointment_dict = dict(existing)
     settings = await get_organization_settings(int(appointment_dict["organization_id"]))
     offer_minutes = int(settings["waitlist_offer_minutes"]) if settings else 13
-    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    now_naive = datetime.now(UTC).replace(tzinfo=None)
 
     is_canceled, _ = await cancel_appointment_with_waitlist(
         appointment=appointment_dict,
@@ -746,6 +786,7 @@ async def appointment_canceled(
         target_status="CANCELLED",
     )
     return is_canceled
+
 
 async def cancel_appointment_with_waitlist(
     *,
@@ -813,7 +854,9 @@ async def cancel_appointment_with_waitlist(
 
                 if notes is not None:
                     await conn.execute(
-                        text("UPDATE appointments SET status = :status, notes = :notes WHERE id = :id"),
+                        text(
+                            "UPDATE appointments SET status = :status, notes = :notes WHERE id = :id"
+                        ),
                         {"status": target_status, "notes": notes, "id": appointment_id},
                     )
                 else:
@@ -843,7 +886,9 @@ async def cancel_appointment_with_waitlist(
                         "start_at": initial_start_at.isoformat(),
                         "reason": target_status,
                         "offered_waitlist_entry_id": (
-                            int(offered_entry["id"]) if offered_entry is not None else None
+                            int(offered_entry["id"])
+                            if offered_entry is not None
+                            else None
                         ),
                     },
                 )
@@ -857,6 +902,7 @@ async def cancel_appointment_with_waitlist(
         dispatch_outbox_event(outbox_event_id)
 
     return True, offered_entry
+
 
 # Access verification function
 async def check_appointment_access(user_id: int, organization_id: int):
@@ -877,7 +923,10 @@ async def check_appointment_access(user_id: int, organization_id: int):
     user_is_root = is_owner["organization_id"] is None
     user_is_owner_role = is_owner["role"] == "OWNER"
     user_owns_org = is_owner["organization_id"] == organization_id
-    user_is_staff = is_professional is not None and is_professional["organization_id"] == organization_id
+    user_is_staff = (
+        is_professional is not None
+        and is_professional["organization_id"] == organization_id
+    )
 
     if user_is_root:
         return True

@@ -1,6 +1,7 @@
 """
 Routes for managing customers.
 """
+
 import logging
 
 from app.logging_config import sanitize_for_logging
@@ -29,9 +30,14 @@ from app.config import API_VERSION
 # Configure router
 router = APIRouter(prefix="/v1")
 
+
 @router.post("/customers", status_code=201)
 @limiter.limit("50/minute")
-async def create_customers(request: Request, customer: CustomerCreate, user_id: int = Depends(verify_user_token)):
+async def create_customers(
+    request: Request,
+    customer: CustomerCreate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Creates a new customer.
 
@@ -47,15 +53,21 @@ async def create_customers(request: Request, customer: CustomerCreate, user_id: 
         HTTPException: If access is denied
     """
     # Check access (owner + staff)
-    if not await check_customer_access(user_id, customer.organization_id, allow_staff=True):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+    if not await check_customer_access(
+        user_id, customer.organization_id, allow_staff=True
+    ):
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, create customer
-    recent_customer = await create_customer(customer.organization_id,
-                                            customer.name,
-                                            customer.email,
-                                            customer.phone,
-                                            customer.is_active)
+    recent_customer = await create_customer(
+        customer.organization_id,
+        customer.name,
+        customer.email,
+        customer.phone,
+        customer.is_active,
+    )
     if recent_customer:
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
@@ -64,7 +76,7 @@ async def create_customers(request: Request, customer: CustomerCreate, user_id: 
             "name": customer.name,
             "email": customer.email,
             "phone": customer.phone,
-            "is_active": customer.is_active
+            "is_active": customer.is_active,
         }
 
         # Get IP Address
@@ -74,36 +86,39 @@ async def create_customers(request: Request, customer: CustomerCreate, user_id: 
         await log_action(
             organization_id=customer.organization_id,
             actor_user_id=user_id,
-            action='CREATE',
-            entity_type='CUSTOMER',
+            action="CREATE",
+            entity_type="CUSTOMER",
             entity_id=recent_customer,
             old_values=None,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
         # ==== STRUCTURED LOGGING ====
         logger.info(
-            f"Customer created: id={recent_customer}, "
-            f"org_id={customer.organization_id}"
+            f"Customer created: id={recent_customer}, org_id={customer.organization_id}"
         )
 
         success_dict = {
-                "message": f"Customer has been successfully created. CustomerID = {recent_customer}, OrgID = {customer.organization_id}."
+            "message": f"Customer has been successfully created. CustomerID = {recent_customer}, OrgID = {customer.organization_id}."
         }
         return success_dict
+
 
 @router.get("/customers", status_code=200)
 @limiter.limit("50/minute")
 @cached(ttl=180)
-async def list_customers(request: Request, organization_id: int,
-                         email: str | None = None,
-                         phone: str | None = None,
-                         last_appointment_at: datetime | None = None,
-                         is_active: bool = True,
-                         user_id: int = Depends(verify_user_token)):
+async def list_customers(
+    request: Request,
+    organization_id: int,
+    email: str | None = None,
+    phone: str | None = None,
+    last_appointment_at: datetime | None = None,
+    is_active: bool = True,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Lists all registered customers based on the provided filters.
 
@@ -123,22 +138,25 @@ async def list_customers(request: Request, organization_id: int,
     """
     # Check access (root + owner + staff)
     if not await check_customer_access(user_id, organization_id, allow_staff=True):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information"
+        )
 
     # Else, get all customers registered under the organization
-    registered_customers = await list_customers_filtered(organization_id,
-                                                         email,
-                                                         phone,
-                                                         last_appointment_at,
-                                                         is_active=is_active)
+    registered_customers = await list_customers_filtered(
+        organization_id, email, phone, last_appointment_at, is_active=is_active
+    )
 
     # Return registered_customers
     return registered_customers
 
+
 @router.get("/customers/{id}", status_code=200)
 @limiter.limit("50/minute")
 @cached(ttl=180)
-async def get_customer(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def get_customer(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Retrieves information about a specific customer by ID.
 
@@ -157,19 +175,30 @@ async def get_customer(request: Request, id: int, user_id: int = Depends(verify_
 
     # If not found, return 404
     if not customer:
-        raise HTTPException(status_code=404, detail="Customer not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Customer not found or doesn't exist."
+        )
 
     # If it isn't a owner + owner + staff, return 403
-    if not await check_customer_access(user_id, customer["organization_id"], allow_staff=True):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information.")
-
+    if not await check_customer_access(
+        user_id, customer["organization_id"], allow_staff=True
+    ):
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information."
+        )
 
     # Else, return the customer info
     return customer
 
+
 @router.patch("/customers/{id}", status_code=200)
 @limiter.limit("50/minute")
-async def update_customer(request: Request, id: int, customer_update: CustomerUpdate, user_id: int = Depends(verify_user_token)):
+async def update_customer(
+    request: Request,
+    id: int,
+    customer_update: CustomerUpdate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Updates the information of an existing customer.
 
@@ -190,42 +219,60 @@ async def update_customer(request: Request, id: int, customer_update: CustomerUp
 
     # If not found, return 404
     if not customer:
-        raise HTTPException(status_code=404, detail="Customer not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Customer not found or doesn't exist."
+        )
 
     # Check if the current user is a owner + staff
-    if not await check_customer_access(user_id, customer["organization_id"], allow_staff=True):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+    if not await check_customer_access(
+        user_id, customer["organization_id"], allow_staff=True
+    ):
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, update the customers information
-    updated_customer = await update_customers(id, customer_update.name, customer_update.email, customer_update.phone, customer_update.is_active)
+    updated_customer = await update_customers(
+        id,
+        customer_update.name,
+        customer_update.email,
+        customer_update.phone,
+        customer_update.is_active,
+    )
 
     if updated_customer:
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
         old_values = customer
         new_values = {}
-        if customer_update.name is not None: new_values["name"] = customer_update.name
-        if customer_update.email is not None: new_values["email"] = customer_update.email
-        if customer_update.phone is not None: new_values["phone"] = customer_update.phone
-        if customer_update.is_active is not None: new_values["is_active"] = customer_update.is_active
+        if customer_update.name is not None:
+            new_values["name"] = customer_update.name
+        if customer_update.email is not None:
+            new_values["email"] = customer_update.email
+        if customer_update.phone is not None:
+            new_values["phone"] = customer_update.phone
+        if customer_update.is_active is not None:
+            new_values["is_active"] = customer_update.is_active
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get organization id
-        customer_organization_id = int(customer["organization_id"]) if customer["organization_id"] else None
+        customer_organization_id = (
+            int(customer["organization_id"]) if customer["organization_id"] else None
+        )
 
         # Log action
         await log_action(
             organization_id=customer_organization_id,
             actor_user_id=user_id,
-            action='UPDATE',
-            entity_type='CUSTOMER',
+            action="UPDATE",
+            entity_type="CUSTOMER",
             entity_id=id,
             old_values=old_values,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -235,14 +282,17 @@ async def update_customer(request: Request, id: int, customer_update: CustomerUp
             f"org_id={customer_organization_id}, "
             f"email={sanitize_for_logging(new_values.get('email'), 'email') if 'email' in new_values else 'N/A'}, "
             f"phone={sanitize_for_logging(new_values.get('phone'), 'phone') if 'phone' in new_values else 'N/A'}, "
-            f"updated_fields={[f for f in new_values.keys() if f not in ['email', 'phone']]}"
+            f"updated_fields={[f for f in new_values if f not in ['email', 'phone']]}"
         )
 
         return updated_customer
 
+
 @router.delete("/customers/{id}", status_code=200)
 @limiter.limit("50/minute")
-async def delete_customer(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def delete_customer(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Deactivates an existing customer.
 
@@ -262,11 +312,17 @@ async def delete_customer(request: Request, id: int, user_id: int = Depends(veri
 
     # If not found, return 404
     if not customer:
-        raise HTTPException(status_code=404, detail="Customer not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Customer not found or doesn't exist."
+        )
 
     # Check if the current user is a owner or professional
-    if not await check_customer_access(user_id, customer["organization_id"], allow_staff=True):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+    if not await check_customer_access(
+        user_id, customer["organization_id"], allow_staff=True
+    ):
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, deactivate the user
     is_deleted = await change_customer_is_active(id, False)
@@ -275,37 +331,32 @@ async def delete_customer(request: Request, id: int, user_id: int = Depends(veri
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
         old_values = customer
-        new_values = {
-            "is_active": False
-        }
+        new_values = {"is_active": False}
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get organization id
-        customer_organization_id = int(customer["organization_id"]) if customer["organization_id"] else None
+        customer_organization_id = (
+            int(customer["organization_id"]) if customer["organization_id"] else None
+        )
 
         # Log action
         await log_action(
             organization_id=customer_organization_id,
             actor_user_id=user_id,
-            action='DELETE',
-            entity_type='CUSTOMER',
+            action="DELETE",
+            entity_type="CUSTOMER",
             entity_id=id,
             old_values=old_values,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
         # ==== STRUCTURED LOGGING ====
-        logger.info(
-            f"Customer deleted: id={id}, "
-            f"org_id={customer_organization_id}"
-        )
+        logger.info(f"Customer deleted: id={id}, org_id={customer_organization_id}")
 
-        success_dict = {
-            "message": f"Customer {id} has been successfully deactivated."
-        }
+        success_dict = {"message": f"Customer {id} has been successfully deactivated."}
         return success_dict

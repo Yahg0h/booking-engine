@@ -1,11 +1,12 @@
 """
 Routes for managing professionals.
 """
+
 import logging
 
 logger = logging.getLogger(__name__)
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -59,10 +60,15 @@ from app.config import API_VERSION
 # Configure router
 router = APIRouter(prefix="/v1")
 
+
 # CREATE professional
 @router.post("/professionals", status_code=201)
 @limiter.limit("30/minute")
-async def create_professional_route(request: Request, professional: ProfessionalCreate, user_id: int = Depends(verify_user_token)):
+async def create_professional_route(
+    request: Request,
+    professional: ProfessionalCreate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Creates a new professional.
 
@@ -79,14 +85,18 @@ async def create_professional_route(request: Request, professional: Professional
     """
     # Check if the current user is a OWNER of the selected professional organization or root; If the conditions fail, return 403
     if not await check_professional_access(user_id, professional.organization_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, create the professional
-    created = await create_professionals(professional.organization_id,
-                                            professional.user_id,
-                                            professional.name,
-                                            professional.buffer_time_minutes,
-                                            professional.is_active)
+    created = await create_professionals(
+        professional.organization_id,
+        professional.user_id,
+        professional.name,
+        professional.buffer_time_minutes,
+        professional.is_active,
+    )
 
     # ==== AUDIT LOGS ENTRY ====
     # Add new values to a dict and log action
@@ -95,7 +105,7 @@ async def create_professional_route(request: Request, professional: Professional
         "user_id": professional.user_id,
         "name": professional.name,
         "buffer_time_minutes": professional.buffer_time_minutes,
-        "is_active": professional.is_active
+        "is_active": professional.is_active,
     }
 
     # Get IP Address
@@ -105,20 +115,19 @@ async def create_professional_route(request: Request, professional: Professional
     await log_action(
         organization_id=professional.organization_id,
         actor_user_id=user_id,
-        action='CREATE',
-        entity_type='PROFESSIONAL',
+        action="CREATE",
+        entity_type="PROFESSIONAL",
         entity_id=created,
         old_values=None,
         new_values=new_values,
         metadata={"source": "api", "version": API_VERSION},
-        ip_address=ip_address
+        ip_address=ip_address,
     )
     # ==== END OF AUDIT LOGS ENTRY ====
 
     # ==== STRUCTURED LOGGING ====
     logger.info(
-        f"Professional created: id={created}, "
-        f"org_id={professional.organization_id}"
+        f"Professional created: id={created}, org_id={professional.organization_id}"
     )
 
     # Return success message
@@ -128,11 +137,17 @@ async def create_professional_route(request: Request, professional: Professional
 
     return success_dict
 
+
 # READ all professionals in a organization
 @router.get("/professionals", status_code=200)
 @limiter.limit("30/minute")
 @cached(ttl=180)
-async def get_professionals(request: Request, organization_id: int, is_active: bool = True, user_id: int = Depends(verify_user_token)):
+async def get_professionals(
+    request: Request,
+    organization_id: int,
+    is_active: bool = True,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Lists all professionals in an organization.
 
@@ -149,19 +164,26 @@ async def get_professionals(request: Request, organization_id: int, is_active: b
     """
     # Check if the current user is a OWNER of the selected organization or root; If the conditions fail, return 403
     if not await check_professional_access(user_id, organization_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information."
+        )
 
     # Else, get all professionals registered under this organization
-    professionals = await list_professionals_by_org(organization_id, is_active=is_active)
+    professionals = await list_professionals_by_org(
+        organization_id, is_active=is_active
+    )
 
     # Return list
     return professionals
+
 
 # READ all professionals registered across all registered organizations (root-only)
 @router.get("/professionals/all", status_code=200)
 @limiter.limit("30/minute")
 @cached(ttl=180)
-async def get_all_professionals(request: Request, is_active: bool = True, user_id: int = Depends(verify_user_token)):
+async def get_all_professionals(
+    request: Request, is_active: bool = True, user_id: int = Depends(verify_user_token)
+):
     """
     Lists all professionals registered across all organizations (root-only).
 
@@ -177,7 +199,9 @@ async def get_all_professionals(request: Request, is_active: bool = True, user_i
     """
     # Check if the current user is a root account; If it isn't, return 403
     if not await is_root(user_id):
-        raise HTTPException(status_code=403, detail="You aren't allowed to view this information.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to view this information."
+        )
 
     # Else, get all registered professionals registered
     professionals = await list_all_professionals(is_active=is_active)
@@ -185,11 +209,14 @@ async def get_all_professionals(request: Request, is_active: bool = True, user_i
     # Return list
     return professionals
 
+
 # READ information of a specific professional (public route)
 @router.get("/professionals/{id}", status_code=200)
 @limiter.limit("30/minute")
 @cached(ttl=180)
-async def get_professional(request: Request, id: int, user_id: int = Depends(get_current_user_optional)):
+async def get_professional(
+    request: Request, id: int, user_id: int = Depends(get_current_user_optional)
+):
     """
     Retrieves public information of a specific professional.
 
@@ -208,22 +235,30 @@ async def get_professional(request: Request, id: int, user_id: int = Depends(get
 
     # If it doesn't, return 404
     if not prof_info:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # Else, if it does exist, sanitize the information so only public details are given out
     professional = {
         "organization_id": prof_info["organization_id"],
         "user_id": prof_info["user_id"],
-        "name": prof_info["name"]
+        "name": prof_info["name"],
     }
 
     # Return professional info
     return professional
 
+
 # UPDATE a professional's information
 @router.patch("/professionals/{id}", status_code=200)
 @limiter.limit("30/minute")
-async def update_professional_route(request: Request, id: int, professional: ProfessionalUpdate, user_id: int = Depends(verify_user_token)):
+async def update_professional_route(
+    request: Request,
+    id: int,
+    professional: ProfessionalUpdate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Updates a professional's information.
 
@@ -244,43 +279,62 @@ async def update_professional_route(request: Request, id: int, professional: Pro
 
     # Check if the professional exists
     if not professional_db:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # If the access conditions fail, return 403
     if not await check_professional_access(user_id, professional_db["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, update the professional info
-    updated_pro = await update_professional(id, professional.organization_id, professional.name, professional.user_id,
-                                            professional.buffer_time_minutes, professional.is_active)
+    updated_pro = await update_professional(
+        id,
+        professional.organization_id,
+        professional.name,
+        professional.user_id,
+        professional.buffer_time_minutes,
+        professional.is_active,
+    )
 
     # ==== AUDIT LOGS ENTRY ====
     # Add new values to a dict and log action
     old_values = professional_db
     new_values = {}
-    if professional.organization_id is not None: new_values["organization_id"] = professional.organization_id
-    if professional.name is not None: new_values["name"] = professional.name
-    if professional.user_id is not None: new_values["user_id"] = professional.user_id
-    if professional.buffer_time_minutes is not None: new_values["buffer_time_minutes"] = professional.buffer_time_minutes
-    if professional.is_active is not None: new_values["is_active"] = professional.is_active
+    if professional.organization_id is not None:
+        new_values["organization_id"] = professional.organization_id
+    if professional.name is not None:
+        new_values["name"] = professional.name
+    if professional.user_id is not None:
+        new_values["user_id"] = professional.user_id
+    if professional.buffer_time_minutes is not None:
+        new_values["buffer_time_minutes"] = professional.buffer_time_minutes
+    if professional.is_active is not None:
+        new_values["is_active"] = professional.is_active
 
     # Get IP Address
     ip_address = get_ip_from_request(request)
 
     # Get user organization_id
-    user_organization_id = int(professional_db["organization_id"]) if professional_db["organization_id"] else None
+    user_organization_id = (
+        int(professional_db["organization_id"])
+        if professional_db["organization_id"]
+        else None
+    )
 
     # Log action
     await log_action(
         organization_id=user_organization_id,
         actor_user_id=user_id,
-        action='UPDATE',
-        entity_type='PROFESSIONAL',
+        action="UPDATE",
+        entity_type="PROFESSIONAL",
         entity_id=id,
         old_values=old_values,
         new_values=new_values,
         metadata={"source": "api", "version": API_VERSION},
-        ip_address=ip_address
+        ip_address=ip_address,
     )
     # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -294,10 +348,13 @@ async def update_professional_route(request: Request, id: int, professional: Pro
     # Return the updated professional info
     return updated_pro
 
+
 # DELETE a professional (deactivated)
 @router.delete("/professionals/{id}", status_code=200)
 @limiter.limit("30/minute")
-async def delete_professional(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def delete_professional(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Deactivates a professional.
 
@@ -317,11 +374,15 @@ async def delete_professional(request: Request, id: int, user_id: int = Depends(
 
     # Check if professional exists
     if not professional:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # If the access conditions fail, return 403
     if not await check_professional_access(user_id, professional["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, change the professional is_active to false
     is_deleted = await change_is_active(id, False)
@@ -330,40 +391,38 @@ async def delete_professional(request: Request, id: int, user_id: int = Depends(
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
         old_values = professional
-        new_values = {
-            "is_active": False
-        }
+        new_values = {"is_active": False}
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get user organization_id
-        user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
+        user_organization_id = (
+            int(professional["organization_id"])
+            if professional["organization_id"]
+            else None
+        )
 
         # Log action
         await log_action(
             organization_id=user_organization_id,
             actor_user_id=user_id,
-            action='DELETE',
-            entity_type='PROFESSIONAL',
+            action="DELETE",
+            entity_type="PROFESSIONAL",
             entity_id=id,
             old_values=old_values,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
         # ==== STRUCTURED LOGGING ====
-        logger.info(
-            f"Procedure deleted: id={id}, "
-            f"org_id={user_organization_id}"
-        )
+        logger.info(f"Procedure deleted: id={id}, org_id={user_organization_id}")
 
-        success_dict = {
-            "message": "Professional has been successfully deactivated."
-        }
+        success_dict = {"message": "Professional has been successfully deactivated."}
         return success_dict
+
 
 # ==========================================
 # WORKING HOUR RELATED ROUTES
@@ -371,7 +430,12 @@ async def delete_professional(request: Request, id: int, user_id: int = Depends(
 # CREATE a professionals working hours
 @router.post("/professionals/{id}/working-hours")
 @limiter.limit("30/minute")
-async def create_working_hour(request: Request, id: int, workinghours: WorkingHoursCreate, user_id: int = Depends(verify_user_token)):
+async def create_working_hour(
+    request: Request,
+    id: int,
+    workinghours: WorkingHoursCreate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Creates working hours for a professional.
 
@@ -393,15 +457,22 @@ async def create_working_hour(request: Request, id: int, workinghours: WorkingHo
 
     # Check if the professional exists, if not, return 404
     if not professional:
-        return HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        return HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # If the owner conditions fail, return 403
     if not await check_professional_access(user_id, professional["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Verify if the new working hour information isn't on a weekday that already has a working hour registered
     if await check_existing_weekday(workinghours.weekday, id):
-        raise HTTPException(status_code=409, detail="A working hour record already exists for the selected day of the week.")
+        raise HTTPException(
+            status_code=409,
+            detail="A working hour record already exists for the selected day of the week.",
+        )
 
     # Verify if the professional can work on this day (organization must operate on this day)
     settings = await get_organization_settings(professional["organization_id"])
@@ -409,7 +480,7 @@ async def create_working_hour(request: Request, id: int, workinghours: WorkingHo
     if workinghours.weekday not in settings["operating_weekdays"]:
         raise HTTPException(
             status_code=422,
-            detail=f"Professional cannot work on day {workinghours.weekday}. Organization operates on: {settings['operating_weekdays']}"
+            detail=f"Professional cannot work on day {workinghours.weekday}. Organization operates on: {settings['operating_weekdays']}",
         )
 
     # Check to see if the WorkingHours input is within the organizations max and min work time
@@ -418,23 +489,34 @@ async def create_working_hour(request: Request, id: int, workinghours: WorkingHo
     max_time = organization["max_work_time"]
 
     if isinstance(min_time, timedelta):
-        min_time = (datetime.min.replace(tzinfo=timezone.utc) + min_time).time()
+        min_time = (datetime.min.replace(tzinfo=UTC) + min_time).time()
 
     if isinstance(max_time, timedelta):
-        max_time = (datetime.min.replace(tzinfo=timezone.utc) + max_time).time()
+        max_time = (datetime.min.replace(tzinfo=UTC) + max_time).time()
 
     # Check to see if the WorkingHours input is within the organizations max and min work time
     # start_time verification
     if workinghours.start_time < min_time or workinghours.start_time > max_time:
-        raise HTTPException(status_code=422, detail="Professional's start time can't be earlier than the time the organization opens or after the organization closes.")
+        raise HTTPException(
+            status_code=422,
+            detail="Professional's start time can't be earlier than the time the organization opens or after the organization closes.",
+        )
 
     # end_time verification
     if workinghours.end_time > max_time or workinghours.end_time < min_time:
-        raise HTTPException(status_code=422, detail="Professional's end time can't be earlier than the time the organization opens or after the organizationc closes.")
+        raise HTTPException(
+            status_code=422,
+            detail="Professional's end time can't be earlier than the time the organization opens or after the organizationc closes.",
+        )
 
     # Else, create the working hours for the professional
-    created_wk = await create_working_hours(id, workinghours.weekday, workinghours.start_time,
-                                            workinghours.end_time, workinghours.is_active)
+    created_wk = await create_working_hours(
+        id,
+        workinghours.weekday,
+        workinghours.start_time,
+        workinghours.end_time,
+        workinghours.is_active,
+    )
 
     # Return success message
     if created_wk:
@@ -444,26 +526,30 @@ async def create_working_hour(request: Request, id: int, workinghours: WorkingHo
             "weekday": workinghours.weekday,
             "start_time": workinghours.start_time,
             "end_time": workinghours.end_time,
-            "is_active": workinghours.is_active
+            "is_active": workinghours.is_active,
         }
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get user organization_id
-        user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
+        user_organization_id = (
+            int(professional["organization_id"])
+            if professional["organization_id"]
+            else None
+        )
 
         # Log action
         await log_action(
             organization_id=user_organization_id,
             actor_user_id=user_id,
-            action='CREATE',
-            entity_type='WORKING_HOUR',
+            action="CREATE",
+            entity_type="WORKING_HOUR",
             entity_id=created_wk,
             old_values=None,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -480,10 +566,16 @@ async def create_working_hour(request: Request, id: int, workinghours: WorkingHo
 
         return success_dict
 
+
 # READ all working hours of a professional (public route)
 @router.get("/professionals/{professional_id}/working-hours", status_code=200)
 @limiter.limit("30/minute")
-async def get_working_hours_by_professional(request: Request, professional_id: int, is_active: bool = True, user_id: int = Depends(get_current_user_optional)):
+async def get_working_hours_by_professional(
+    request: Request,
+    professional_id: int,
+    is_active: bool = True,
+    user_id: int = Depends(get_current_user_optional),
+):
     """
     Lists all working hours for a specific professional.
 
@@ -503,18 +595,29 @@ async def get_working_hours_by_professional(request: Request, professional_id: i
 
     # If it doesn't, return 404
     if not is_exist:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # Else, get all working hours registered under a professional
-    registered_wks = await list_working_hours_by_professional(professional_id, is_active=is_active)
+    registered_wks = await list_working_hours_by_professional(
+        professional_id, is_active=is_active
+    )
 
     # Return wks list
     return registered_wks
 
+
 # UPDATE a existing working hour
 @router.patch("/professionals/{professional_id}/working-hours/{id}", status_code=200)
 @limiter.limit("30/minute")
-async def update_working_hour(request: Request, professional_id: int, id: int, workinghours: WorkingHoursUpdate, user_id: int = Depends(verify_user_token)):
+async def update_working_hour(
+    request: Request,
+    professional_id: int,
+    id: int,
+    workinghours: WorkingHoursUpdate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Updates the information of a working hour.
 
@@ -537,15 +640,22 @@ async def update_working_hour(request: Request, professional_id: int, id: int, w
 
     # Check if the professional exists, if not, return 404
     if not professional:
-        return HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        return HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # If the owner conditions fail, return 403
     if not await check_professional_access(user_id, professional["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Verify if the new working hour information isn't on a weekday that already has a working hour registered
     if await check_existing_weekday(workinghours.weekday, professional_id):
-        raise HTTPException(status_code=409, detail="A working hour record already exists for the selected day of the week.")
+        raise HTTPException(
+            status_code=409,
+            detail="A working hour record already exists for the selected day of the week.",
+        )
 
     # Verify if the professional can work on this day (organization must operate on this day)
     settings = await get_organization_settings(professional["organization_id"])
@@ -553,7 +663,7 @@ async def update_working_hour(request: Request, professional_id: int, id: int, w
     if workinghours.weekday not in settings["operating_weekdays"]:
         raise HTTPException(
             status_code=422,
-            detail=f"Professional cannot work on day {workinghours.weekday}. Organization operates on: {settings['operating_weekdays']}"
+            detail=f"Professional cannot work on day {workinghours.weekday}. Organization operates on: {settings['operating_weekdays']}",
         )
 
     # Check to see if the WorkingHours input is within the organizations max and min work time
@@ -562,49 +672,69 @@ async def update_working_hour(request: Request, professional_id: int, id: int, w
     max_time = organization["max_work_time"]
 
     if isinstance(min_time, timedelta):
-        min_time = (datetime.min.replace(tzinfo=timezone.utc) + min_time).time()
+        min_time = (datetime.min.replace(tzinfo=UTC) + min_time).time()
 
     if isinstance(max_time, timedelta):
-        max_time = (datetime.min.replace(tzinfo=timezone.utc) + max_time).time()
+        max_time = (datetime.min.replace(tzinfo=UTC) + max_time).time()
 
     # Check to see if the WorkingHours input is within the organizations max and min work time
     # start_time verification
     if workinghours.start_time < min_time or workinghours.start_time > max_time:
-        raise HTTPException(status_code=422, detail="Professional's start time can't be earlier than the time the organization opens or after the organization closes.")
+        raise HTTPException(
+            status_code=422,
+            detail="Professional's start time can't be earlier than the time the organization opens or after the organization closes.",
+        )
 
     # end_time verification
     if workinghours.end_time > max_time or workinghours.end_time < min_time:
-        raise HTTPException(status_code=422, detail="Professional's end time can't be earlier than the time the organization opens or after the organizationc closes.")
+        raise HTTPException(
+            status_code=422,
+            detail="Professional's end time can't be earlier than the time the organization opens or after the organizationc closes.",
+        )
 
     # Update the working hour information
-    updated_wk = await update_working_hours(id, workinghours.weekday, workinghours.start_time, workinghours.end_time, workinghours.is_active)
+    updated_wk = await update_working_hours(
+        id,
+        workinghours.weekday,
+        workinghours.start_time,
+        workinghours.end_time,
+        workinghours.is_active,
+    )
 
     # ==== AUDIT LOGS ENTRY ====
     # Add new values to a dict and log action
     old_values = await search_working_hour_by_id(id)
     new_values = {}
-    if workinghours.weekday is not None: new_values["weekday"] = workinghours.weekday
-    if workinghours.start_time is not None: new_values["start_time"] = workinghours.start_time
-    if workinghours.end_time is not None: new_values["end_time"] = workinghours.end_time
-    if workinghours.is_active is not None: new_values["is_active"] = workinghours.is_active
+    if workinghours.weekday is not None:
+        new_values["weekday"] = workinghours.weekday
+    if workinghours.start_time is not None:
+        new_values["start_time"] = workinghours.start_time
+    if workinghours.end_time is not None:
+        new_values["end_time"] = workinghours.end_time
+    if workinghours.is_active is not None:
+        new_values["is_active"] = workinghours.is_active
 
     # Get IP Address
     ip_address = get_ip_from_request(request)
 
     # Get user organization_id
-    user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
+    user_organization_id = (
+        int(professional["organization_id"])
+        if professional["organization_id"]
+        else None
+    )
 
     # Log action
     await log_action(
         organization_id=user_organization_id,
         actor_user_id=user_id,
-        action='UPDATE',
-        entity_type='WORKING_HOUR',
+        action="UPDATE",
+        entity_type="WORKING_HOUR",
         entity_id=id,
         old_values=old_values,
         new_values=new_values,
         metadata={"source": "api", "version": API_VERSION},
-        ip_address=ip_address
+        ip_address=ip_address,
     )
     # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -621,6 +751,7 @@ async def update_working_hour(request: Request, professional_id: int, id: int, w
     # Return the updated working hour info
     return updated_wk
 
+
 # ==========================================
 # BLACKOUT RELATED ROUTES
 # ==========================================
@@ -628,7 +759,12 @@ async def update_working_hour(request: Request, professional_id: int, id: int, w
 @router.post("/professionals/{id}/blackouts", status_code=201)
 @limiter.limit("30/minute")
 @cached(ttl=5)
-async def create_blackout(request: Request, id: int, blackout: BlackoutCreate, user_id: int = Depends(verify_user_token)):
+async def create_blackout(
+    request: Request,
+    id: int,
+    blackout: BlackoutCreate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Creates a blackout for a professional.
 
@@ -648,24 +784,33 @@ async def create_blackout(request: Request, id: int, blackout: BlackoutCreate, u
     professional = await search_professional_by_id(id)
 
     if not professional:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # Verify if the current user is the professional
     if professional["user_id"] != user_id:
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Check if the start and end time for the blackout are greater than today
-    today = datetime.now(timezone.utc)
+    today = datetime.now(UTC)
 
     # Convert dates to UTC 0 to check without any naive to non-naive errors
-    start_at = blackout.start_at.replace(tzinfo=timezone.utc)
-    end_at = blackout.end_at.replace(tzinfo=timezone.utc)
+    start_at = blackout.start_at.replace(tzinfo=UTC)
+    end_at = blackout.end_at.replace(tzinfo=UTC)
 
     if start_at < today or end_at < today:
-        raise HTTPException(status_code=422, detail="The start or end date for the blackout must be from today onwards.")
+        raise HTTPException(
+            status_code=422,
+            detail="The start or end date for the blackout must be from today onwards.",
+        )
 
     # Else, create blackout
-    recent_blackout_id = await create_blackouts(id, blackout.start_at, blackout.end_at, blackout.reason, "PENDING")
+    recent_blackout_id = await create_blackouts(
+        id, blackout.start_at, blackout.end_at, blackout.reason, "PENDING"
+    )
 
     # Return success message
     if recent_blackout_id:
@@ -674,26 +819,30 @@ async def create_blackout(request: Request, id: int, blackout: BlackoutCreate, u
         new_values = {
             "start_at": blackout.start_at,
             "end_at": blackout.end_at,
-            "reason": blackout.reason
+            "reason": blackout.reason,
         }
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get user organization_id
-        user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
+        user_organization_id = (
+            int(professional["organization_id"])
+            if professional["organization_id"]
+            else None
+        )
 
         # Log action
         await log_action(
             organization_id=user_organization_id,
             actor_user_id=user_id,
-            action='CREATE',
-            entity_type='BLACKOUT',
+            action="CREATE",
+            entity_type="BLACKOUT",
             entity_id=recent_blackout_id,
             old_values=None,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -710,10 +859,13 @@ async def create_blackout(request: Request, id: int, blackout: BlackoutCreate, u
 
         return success_dict
 
+
 # READ all blackouts of a professional
 @router.get("/professionals/{id}/blackouts", status_code=200)
 @limiter.limit("30/minute")
-async def get_blackouts_by_professional(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def get_blackouts_by_professional(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Lists all blackouts for a specific professional.
 
@@ -731,11 +883,15 @@ async def get_blackouts_by_professional(request: Request, id: int, user_id: int 
     professional = await search_professional_by_id(id)
 
     if not professional:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # If the owner conditions fail, return 403
     if not await check_professional_access(user_id, professional["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, get all blackouts registered by the professional
     registered_blackouts = await list_blackouts_by_professional(id)
@@ -743,11 +899,14 @@ async def get_blackouts_by_professional(request: Request, id: int, user_id: int 
     # Return
     return registered_blackouts
 
+
 # READ a blackout of id 'id'
 @router.get("/professionals/blackouts/{id}", status_code=200)
 @limiter.limit("30/minute")
 @cached(ttl=5)
-async def get_blackout(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def get_blackout(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Retrieves information about a specific blackout.
 
@@ -766,21 +925,28 @@ async def get_blackout(request: Request, id: int, user_id: int = Depends(verify_
 
     # Check if the blackout exists
     if not blackout:
-        raise HTTPException(status_code=404, detail="Blackout not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Blackout not found or doesn't exist."
+        )
 
     # Get current user information and professional information for owner verification
     professional = await search_professional_by_id(blackout["professional_id"])
 
     # If the owner conditions fail, return 403
     if not await check_professional_access(user_id, professional["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, return the blackout
     return blackout
 
+
 @router.post("/blackouts/{id}/approve", status_code=200)
 @limiter.limit("30/minute")
-async def approve_blackout_route(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def approve_blackout_route(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Approves a blackout.
 
@@ -800,22 +966,34 @@ async def approve_blackout_route(request: Request, id: int, user_id: int = Depen
 
     # Check if the blackout exists
     if not blackout:
-        raise HTTPException(status_code=404, detail="Blackout not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Blackout not found or doesn't exist."
+        )
 
     # Get current user information and professional information for owner verification
     professional = await search_professional_by_id(blackout["professional_id"])
 
     # If the owner conditions fail, return 403
     if not await check_professional_access(user_id, professional["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Get IP Address and User organization id
     ip_address = get_ip_from_request(request)
-    user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
+    user_organization_id = (
+        int(professional["organization_id"])
+        if professional["organization_id"]
+        else None
+    )
 
     # If condition check doesn't fail, approve blackout
     try:
-        approved_blackout, cancelled_entries, was_transitioned = await approve_blackout_with_waitlist(
+        (
+            approved_blackout,
+            cancelled_entries,
+            was_transitioned,
+        ) = await approve_blackout_with_waitlist(
             blackout_id=id,
             org_id=user_organization_id,
             actor_user_id=user_id,
@@ -852,9 +1030,12 @@ async def approve_blackout_route(request: Request, id: int, user_id: int = Depen
 
     return approved_blackout
 
+
 @router.post("/blackouts/{id}/reject", status_code=200)
 @limiter.limit("30/minute")
-async def reject_blackout_route(request: Request, id: int, user_id: int = Depends(verify_user_token)):
+async def reject_blackout_route(
+    request: Request, id: int, user_id: int = Depends(verify_user_token)
+):
     """
     Rejects a blackout.
 
@@ -874,14 +1055,18 @@ async def reject_blackout_route(request: Request, id: int, user_id: int = Depend
 
     # Check if the blackout exists
     if not blackout:
-        raise HTTPException(status_code=404, detail="Blackout not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Blackout not found or doesn't exist."
+        )
 
     # Get current user information and professional information for owner verification
     professional = await search_professional_by_id(blackout["professional_id"])
 
     # If the owner conditions fail, return 403
     if not await check_professional_access(user_id, professional["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, reject blackout
     rejected_blackout = await reject_blackout(id)
@@ -889,37 +1074,37 @@ async def reject_blackout_route(request: Request, id: int, user_id: int = Depend
     if rejected_blackout:
         # ==== AUDIT LOGS ENTRY ====
         # Add new values to a dict and log action
-        new_values = {
-            "status": "REJECTED"
-        }
+        new_values = {"status": "REJECTED"}
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get user organization_id
-        user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
+        user_organization_id = (
+            int(professional["organization_id"])
+            if professional["organization_id"]
+            else None
+        )
 
         # Log action
         await log_action(
             organization_id=user_organization_id,
             actor_user_id=user_id,
-            action='UPDATE',
-            entity_type='BLACKOUT',
+            action="UPDATE",
+            entity_type="BLACKOUT",
             entity_id=id,
             old_values=blackout,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
         # ==== STRUCTURED LOGGING ====
-        logger.info(
-            f"Blackout rejected: id={id}, "
-            f"org_id={user_organization_id}"
-        )
+        logger.info(f"Blackout rejected: id={id}, org_id={user_organization_id}")
 
     return rejected_blackout
+
 
 # ==========================================
 # PROFESSIONAL-PROCEDURES RELATIONS ROUTES
@@ -927,7 +1112,12 @@ async def reject_blackout_route(request: Request, id: int, user_id: int = Depend
 # CREATE professional-procedure relations
 @router.post("/professionals/{id}/procedures", status_code=201)
 @limiter.limit("30/minute")
-async def create_pp_relation(request: Request, id: int, pp: ProfessionalProcedureCreate, user_id: int = Depends(verify_user_token)):
+async def create_pp_relation(
+    request: Request,
+    id: int,
+    pp: ProfessionalProcedureCreate,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Creates a link between a professional and a procedure.
 
@@ -948,14 +1138,20 @@ async def create_pp_relation(request: Request, id: int, pp: ProfessionalProcedur
 
     # If professional doesn't exist, return 404
     if not professional:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # If the owner conditions fail, return 403
     if not await check_professional_access(user_id, professional["organization_id"]):
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, create a professional-procedure relation
-    is_created = await create_professional_procedure(pp.organization_id, id, pp.procedure_id, pp.is_active)
+    is_created = await create_professional_procedure(
+        pp.organization_id, id, pp.procedure_id, pp.is_active
+    )
 
     if is_created:
         # ==== AUDIT LOGS ENTRY ====
@@ -963,26 +1159,30 @@ async def create_pp_relation(request: Request, id: int, pp: ProfessionalProcedur
         new_values = {
             "organization_id": pp.organization_id,
             "procedure_id": pp.procedure_id,
-            "is_active": pp.is_active
+            "is_active": pp.is_active,
         }
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get user organization_id
-        user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
+        user_organization_id = (
+            int(professional["organization_id"])
+            if professional["organization_id"]
+            else None
+        )
 
         # Log action
         await log_action(
             organization_id=user_organization_id,
             actor_user_id=user_id,
-            action='CREATE',
-            entity_type='PROFESSIONAL_PROCEDURE',
+            action="CREATE",
+            entity_type="PROFESSIONAL_PROCEDURE",
             entity_id=None,
             old_values=None,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 
@@ -999,10 +1199,16 @@ async def create_pp_relation(request: Request, id: int, pp: ProfessionalProcedur
         }
         return success_dict
 
+
 # READ all procedures offered by a professional (public route)
 @router.get("/professionals/{id}/procedures", status_code=200)
 @limiter.limit("30/minute")
-async def get_procedures_by_professionals(request: Request, id: int, is_active: bool = True, user_id: int = Depends(get_current_user_optional)):
+async def get_procedures_by_professionals(
+    request: Request,
+    id: int,
+    is_active: bool = True,
+    user_id: int = Depends(get_current_user_optional),
+):
     """
     Lists all procedures offered by a specific professional.
 
@@ -1022,20 +1228,31 @@ async def get_procedures_by_professionals(request: Request, id: int, is_active: 
 
     # If it doesn't, return 404
     if not professional_exists:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # Get organization of the professional
     organization_id = professional_exists["organization_id"]
 
     # Get all procedures made by this
-    registered_pps = await list_professional_procedures(organization_id, id, None, is_active=is_active)
+    registered_pps = await list_professional_procedures(
+        organization_id, id, None, is_active=is_active
+    )
 
     return registered_pps
+
 
 # DELETE a professional-procedure link (deactivate)
 @router.delete("/professionals/{id}/procedures/{procedure_id}", status_code=200)
 @limiter.limit("30/minute")
-async def delete_professional_procedure(request: Request, id: int, procedure_id: int, organization_id: int,user_id: int = Depends(verify_user_token)):
+async def delete_professional_procedure(
+    request: Request,
+    id: int,
+    procedure_id: int,
+    organization_id: int,
+    user_id: int = Depends(verify_user_token),
+):
     """
     Deactivates a link between a professional and a procedure.
 
@@ -1059,11 +1276,18 @@ async def delete_professional_procedure(request: Request, id: int, procedure_id:
 
     # If professional doesn't exist, return 404
     if not professional:
-        raise HTTPException(status_code=404, detail="Professional not found or doesn't exist.")
+        raise HTTPException(
+            status_code=404, detail="Professional not found or doesn't exist."
+        )
 
     # If the owner conditions fail, return 403
-    if not await check_professional_access(user_id, professional["organization_id"]) or owner["organization_id"] != procedure["organization_id"]:
-        raise HTTPException(status_code=403, detail="You aren't allowed to perform this action.")
+    if (
+        not await check_professional_access(user_id, professional["organization_id"])
+        or owner["organization_id"] != procedure["organization_id"]
+    ):
+        raise HTTPException(
+            status_code=403, detail="You aren't allowed to perform this action."
+        )
 
     # Else, deactivate the link
     is_deleted = await change_pp_is_active(organization_id, id, procedure_id, False)
@@ -1074,28 +1298,33 @@ async def delete_professional_procedure(request: Request, id: int, procedure_id:
         from app.api.v1.services.procedure_service import (
             search_professional_procedure_unique,
         )
-        old_values = await search_professional_procedure_unique(organization_id, id, procedure_id, None)
-        new_values = {
-            "is_active": False
-        }
+
+        old_values = await search_professional_procedure_unique(
+            organization_id, id, procedure_id, None
+        )
+        new_values = {"is_active": False}
 
         # Get IP Address
         ip_address = get_ip_from_request(request)
 
         # Get user organization_id
-        user_organization_id = int(professional["organization_id"]) if professional["organization_id"] else None
+        user_organization_id = (
+            int(professional["organization_id"])
+            if professional["organization_id"]
+            else None
+        )
 
         # Log action
         await log_action(
             organization_id=user_organization_id,
             actor_user_id=user_id,
-            action='DELETE',
-            entity_type='PROFESSIONAL_PROCEDURE',
+            action="DELETE",
+            entity_type="PROFESSIONAL_PROCEDURE",
             entity_id=None,
             old_values=old_values,
             new_values=new_values,
             metadata={"source": "api", "version": API_VERSION},
-            ip_address=ip_address
+            ip_address=ip_address,
         )
         # ==== END OF AUDIT LOGS ENTRY ====
 

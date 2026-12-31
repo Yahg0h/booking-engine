@@ -1,4 +1,4 @@
-﻿"""
+"""
 Unit tests for customer_service.py
 
 All DB interactions are mocked via AsyncMock on engine.begin() / engine.connect().
@@ -23,6 +23,7 @@ from app.api.v1.services.customer_service import (
 # ==========================================
 # HELPERS
 # ==========================================
+
 
 def make_fake_customer(overrides: dict = {}) -> dict:
     base = {
@@ -54,6 +55,7 @@ def _make_conn(scalar_val=None, mapping_val=None, all_val=None) -> AsyncMock:
 # create_customer
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_create_customer_returns_id():
     mock_conn = _make_conn(scalar_val=15)
@@ -75,6 +77,7 @@ async def test_create_customer_returns_id():
 # ==========================================
 # search_customer_by_id
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_search_customer_by_id_found():
@@ -104,6 +107,7 @@ async def test_search_customer_by_id_not_found():
 # ==========================================
 # list_customers_filtered
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_list_customers_filtered_returns_list():
@@ -149,6 +153,7 @@ async def test_list_customers_filtered_is_active_false_passes_param():
 # update_customers
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_update_customers_no_fields_returns_none():
     mock_conn = _make_conn()
@@ -193,6 +198,7 @@ async def test_update_customers_is_active_false_not_skipped():
 # change_customer_is_active
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_change_customer_is_active_returns_true():
     mock_conn = _make_conn()
@@ -208,6 +214,7 @@ async def test_change_customer_is_active_returns_true():
 # ==========================================
 # update_customer_last_appointment
 # ==========================================
+
 
 @pytest.mark.asyncio
 async def test_update_customer_last_appointment_returns_true():
@@ -228,15 +235,24 @@ async def test_update_customer_last_appointment_returns_true():
 # check_customer_access
 # ==========================================
 
+
 @pytest.mark.asyncio
 async def test_check_customer_access_root_returns_true():
     fake_user = {"id": 1, "organization_id": None, "role": "ROOT"}
 
     with (
-        patch("app.api.v1.services.customer_service.search_user_by_id", new=AsyncMock(return_value=fake_user)),
-        patch("app.api.v1.services.customer_service.search_professional_by_user_id", new=AsyncMock(return_value=None)),
+        patch(
+            "app.api.v1.services.customer_service.search_user_by_id",
+            new=AsyncMock(return_value=fake_user),
+        ),
+        patch(
+            "app.api.v1.services.customer_service.search_professional_by_user_id",
+            new=AsyncMock(return_value=None),
+        ),
     ):
-        result = await check_customer_access(user_id=1, organization_id=10, allow_staff=True)
+        result = await check_customer_access(
+            user_id=1, organization_id=10, allow_staff=True
+        )
 
     assert result is True
 
@@ -246,10 +262,18 @@ async def test_check_customer_access_owner_same_org_returns_true():
     fake_user = {"id": 2, "organization_id": 10, "role": "OWNER"}
 
     with (
-        patch("app.api.v1.services.customer_service.search_user_by_id", new=AsyncMock(return_value=fake_user)),
-        patch("app.api.v1.services.customer_service.search_professional_by_user_id", new=AsyncMock(return_value=None)),
+        patch(
+            "app.api.v1.services.customer_service.search_user_by_id",
+            new=AsyncMock(return_value=fake_user),
+        ),
+        patch(
+            "app.api.v1.services.customer_service.search_professional_by_user_id",
+            new=AsyncMock(return_value=None),
+        ),
     ):
-        result = await check_customer_access(user_id=2, organization_id=10, allow_staff=True)
+        result = await check_customer_access(
+            user_id=2, organization_id=10, allow_staff=True
+        )
 
     assert result is True
 
@@ -260,10 +284,18 @@ async def test_check_customer_access_staff_allow_staff_true_returns_true():
     fake_pro = {"id": 1, "organization_id": 10, "user_id": 3}
 
     with (
-        patch("app.api.v1.services.customer_service.search_user_by_id", new=AsyncMock(return_value=fake_user)),
-        patch("app.api.v1.services.customer_service.search_professional_by_user_id", new=AsyncMock(return_value=fake_pro)),
+        patch(
+            "app.api.v1.services.customer_service.search_user_by_id",
+            new=AsyncMock(return_value=fake_user),
+        ),
+        patch(
+            "app.api.v1.services.customer_service.search_professional_by_user_id",
+            new=AsyncMock(return_value=fake_pro),
+        ),
     ):
-        result = await check_customer_access(user_id=3, organization_id=10, allow_staff=True)
+        result = await check_customer_access(
+            user_id=3, organization_id=10, allow_staff=True
+        )
 
     assert result is True
 
@@ -274,9 +306,17 @@ async def test_check_customer_access_staff_allow_staff_false_returns_false():
     fake_pro = {"id": 1, "organization_id": 10, "user_id": 3}
 
     with (
-        patch("app.api.v1.services.customer_service.search_user_by_id", new=AsyncMock(return_value=fake_user)),
-        patch("app.api.v1.services.customer_service.search_professional_by_user_id", new=AsyncMock(return_value=fake_pro)),
+        patch(
+            "app.api.v1.services.customer_service.search_user_by_id",
+            new=AsyncMock(return_value=fake_user),
+        ),
+        patch(
+            "app.api.v1.services.customer_service.search_professional_by_user_id",
+            new=AsyncMock(return_value=fake_pro),
+        ),
     ):
-        result = await check_customer_access(user_id=3, organization_id=10, allow_staff=False)
+        result = await check_customer_access(
+            user_id=3, organization_id=10, allow_staff=False
+        )
 
     assert result is False
