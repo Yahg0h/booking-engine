@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 load_dotenv()
 
 # API Version
-API_VERSION = "1.2.0"
+API_VERSION = "1.3.0"
 
 
 # Settings class
