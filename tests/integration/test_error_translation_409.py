@@ -200,3 +200,55 @@ async def test_mysql_1205_lock_wait_timeout_translates_to_409_in_appointments_an
         release_lock_event.set()
         await holder_task
         await holder_engine.dispose()
+
+@pytest.mark.asyncio
+async def test_route_translates_1213_deadlock_to_409(client):
+    """
+    Verifies that MySQL error 1213 (Deadlock found when trying to get lock)
+    inside a booking transaction is translated via `translate_db_conflict`
+    into HTTP 409 Conflict instead of HTTP 500.
+    """
+    import pymysql
+    from sqlalchemy.exc import OperationalError
+
+    root = await api_register_root(client)
+    root_headers = await api_login_headers(client, root["email"], root["password"])
+    setup = await setup_appointment_prerequisites(client, root_headers)
+
+    target_start = (
+        datetime.now(timezone.utc)
+        .replace(hour=10, minute=0, second=0, microsecond=0, tzinfo=None)
+        + timedelta(days=45)
+    )
+
+    deadlock_exc = OperationalError(
+        "UPDATE professionals ...",
+        {},
+        pymysql.err.OperationalError(1213, "Deadlock found when trying to get lock; try restarting transaction"),
+    )
+
+    with (
+        patch.object(appointments_route, "search_procedure_by_id", new=search_procedure_as_dict),
+        patch.object(appointments_route, "search_professional_by_id", new=search_professional_as_dict),
+        patch(
+            "app.api.v1.services.availability_service.availability_service",
+            new=AsyncMock(side_effect=deadlock_exc),
+        ),
+    ):
+        resp = await client.post(
+            "/v1/appointments",
+            json={
+                "organization_id": setup["org_id"],
+                "customer_id": setup["cust_id"],
+                "professional_id": setup["prof_id"],
+                "procedure_id": setup["proc_id"],
+                "start_at": target_start.isoformat(),
+                "status": "SCHEDULED",
+            },
+            headers=setup["owner_headers"],
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == (
+        "This time slot is currently unavailable due to a concurrent update. Please try again."
+    )
